@@ -8,6 +8,7 @@
 - 版本发现与「自动」解析纳入用户目录：`NrRuntimeCatalog.Discover` 增加 `custom/` 前缀条目（与 `runtime/` 同布局，等值去重），`DemoPaths` 自动链插入「设置页目录 → 内置 runtime」，未配置时行为不变。迁移会改变 `runtime/` ↔ `custom/` 前缀，设置页负责把保存的 `NrRuntimeId` 重映射到新 ID，并通知工作台重拉版本列表。
 - 回归：新增 3 项纯文件系统检查（用户目录发现与去重、迁移移动/去重/冲突改名、同目录拒绝），`dotnet run --project tests/Dlss5Demo.Tests -c Debug` 共 31 项通过；`dotnet build Dlss5VideoEnc.sln` 0 错误（仅 WAP 的预期 NU1503）。真实启动实测：写入 `NrRuntimeDirectory` 后日志出现 `NR 使用设置页指定的运行库目录：…`，工作台版本列表出现「用户目录（激活版）」；设置页显示自定义目录、已发现数量与大小。
 - 修复主题单选错位：`IsCheckedChanged` 在旧选项被取消勾选时同样触发，原实现未判断 `IsChecked`，导致旧选项把主题改回上一个选择（选「浅色」仍是「跟随系统」、选「深色」仍是「浅色」）。现在只处理 `IsChecked == true` 的选项，并用真实单选组时序实测：light→1/Light、dark→2/Dark、system→0/系统变体。同时把「跟随系统」收归 `AppSession`（`FluentAvaloniaTheme.PreferSystemTheme="False"` + `PlatformSettings.ColorValuesChanged`），避免系统主题变化反过来覆盖用户显式选择的浅色/深色。三档实测：跟随系统=深色（当前系统）、浅色=浅色、深色=深色。
+- 修复导航汉堡按钮错位：FluentAvalonia 3.0.2 的 `TogglePaneButton` 模板把 16px 图标放进 24px 宽的内容区并右移 12px，图标实际落在 24..40，既溢出 24×32 的悬停背景，也和菜单项图标列（16..32）错开。改为在 `CommonStyles.axaml` 里重写该按钮模板：悬停背景 40×32 与菜单项同起点（x=4），三线图标 16×16 居中于 x=24，与「工作台 / 设置」图标、标题栏应用图标同一条竖向轴线。实测 `:pointerover` 仍能拿到主题背景（`Transparent → #0fffffff`），收起/展开导航不依赖被替换的模板部件，深浅两套主题均正常。
 - NR 版本下拉改为固定单行 + 尾部省略（`NoWrap` + `CharacterEllipsis`，完整路径仍由 ToolTip 提供），长版本名不再把下拉框撑成两三行高。
 - 文档：README 的「DLSS NR 运行库与模型预设」「界面与运行库管理」两节补充设置页目录、自动解析顺序与迁移规则。
 

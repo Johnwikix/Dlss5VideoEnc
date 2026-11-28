@@ -1,6 +1,7 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:sys="clr-namespace:System;assembly=mscorlib">
+        xmlns:sys="clr-namespace:System;assembly=mscorlib"
+        xmlns:ui="using:FluentAvalonia.UI.Controls">
 
     <!--
         设计令牌与共享样式：间距、字号、圆角只在这里定义，页面统一引用。
@@ -27,6 +28,38 @@
         <CornerRadius x:Key="CardCornerRadius">8</CornerRadius>
         <CornerRadius x:Key="SubtleCornerRadius">6</CornerRadius>
     </Styles.Resources>
+
+    <!-- ============ Navigation ============ -->
+    <!--
+        FluentAvalonia 默认的汉堡按钮模板把 16px 图标塞进 24px 宽的内容区并右移 12px：
+        图标落在 24..40，既溢出 24x32 的悬停背景，也和菜单项图标列（16..32）错开。
+        这里换成一个居中版模板，让按钮背景与菜单项同起点（x=4）、图标与图标列同中心（x=24）。
+    -->
+    <Style Selector="ui|FANavigationView /template/ Button#TogglePaneButton">
+        <!-- 高度写在 Border 上：按钮自身的 MinHeight/Padding 由控件主题给出，应用级 Setter 改不动。 -->
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border x:Name="LayoutRoot"
+                        Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}"
+                        CornerRadius="4"
+                        MinHeight="32"
+                        Margin="4,2"
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Stretch">
+                    <Path Data="M2,4 H14 M2,8 H14 M2,12 H14"
+                          Stroke="{TemplateBinding Foreground}"
+                          StrokeThickness="1.5"
+                          StrokeLineCap="Square"
+                          Width="16" Height="16"
+                          Stretch="None"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center" />
+                </Border>
+            </ControlTemplate>
+        </Setter>
+    </Style>
 
     <!-- ============ Typography ============ -->
     <Style Selector="TextBlock.PageTitle">
