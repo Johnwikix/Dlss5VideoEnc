@@ -253,7 +253,7 @@ SDR 强制 HDR10 使用驱动 RTX Video HDR 在 Vulkan 补帧后映射为 BT.202
 在「NR 版本」中选择发布包包含的 DLL。后续可将 nvngx_dlssnr.dll 放入 runtime\任意版本名称\，点击刷新即可选择，无需更新程序。目录名可标注适用显卡；DLL 必须匹配 RTX 代际。
 「NR 模型预设」默认 A 旧模型，可选自动和 B 轻量模型。随包的 310.9.16 中，A 保留旧模型效果，自动档使用 B。旧配置自动档首次升级迁移为 A；之后手选自动/B 仍可保存。预设下次开始队列时生效；CLI/autorun 使用 --nr-preset auto|a|b，未指定时使用 A。
 「自动」保留 DLSS5_NR_RUNTIME_DLL、mods\nvngx_dlssnr.dll、DLSS5_GPU_SERIES 与默认 DLL 的原有优先级。明确选择的版本优先于自动策略。
-「打开目录」定位选中的源文件；输出保存在源文件同目录，队列项的「打开输出」打开最近一次成功生成的文件。
+「打开目录」定位选中的源文件。输出保存在源文件同目录，队列项的「打开输出目录」在资源管理器中打开最近一次成功结果所在的文件夹。
 「重置已完成」将已结束项恢复为待处理。勾选「覆盖上次输出」后，重跑成功时替换同格式的上次结果；默认使用新文件名。
 AMD/Intel 的 OpenDLSS-NR 后端当前未接入，AMD/Intel 仅用于 FFmpeg AMF/QSV 编码。
 NVIDIA 组件仍遵循 licenses\NVIDIA_RTX_Video_SDK_License.pdf 中的许可。

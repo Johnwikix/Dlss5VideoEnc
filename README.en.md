@@ -141,7 +141,7 @@ Other comparison switches: `--gpu-temporal 0`, `--motion-guidance 0`, `--continu
 
 ### 🖥️ UI & Runtime Management
 
-“Open folder” reveals the selected source in Explorer. Each queue row can open its latest successful output in the default app. “Reset completed” returns finished items to the waiting state and keeps their existing outputs.
+“Open folder” reveals the selected source in Explorer. “Open output folder” opens the folder containing that queue item's latest successful result in Explorer. “Reset completed” returns finished items to the waiting state and keeps their existing outputs.
 
 Window and EXE icons use the same two-tone flat design optimized for small sizes; the vector source and generator are `src/Dlss5Demo.App/Assets/dlss5-video-enc.svg` and `tools\generate-icon.py` (MSIX assets come from `tools\generate-msix-assets.py`, which needs Pillow).
 

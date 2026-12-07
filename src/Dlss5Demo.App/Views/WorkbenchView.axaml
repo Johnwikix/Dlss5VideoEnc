@@ -62,10 +62,10 @@
                                         <TextBlock Grid.Column="2" Text="{Binding StatusText}"
                                                    Foreground="{Binding StatusBrush}" FontSize="12"
                                                    VerticalAlignment="Center" />
-                                        <Button Grid.Column="3" Content="打开输出" Click="OpenLatestOutput_Click"
-                                                IsEnabled="{Binding HasLatestOutput}" ToolTip.Tip="{Binding LatestOutput}"
+                                        <Button Grid.Column="3" Content="{Binding OpenOutputText}" Click="OpenLatestOutput_Click"
+                                                IsEnabled="{Binding CanOpenOutput}" ToolTip.Tip="{Binding LatestOutput}"
                                                 FontSize="12" Padding="8,0" MinHeight="24" VerticalAlignment="Center"
-                                                AutomationProperties.Name="打开最新的输出文件" />
+                                                AutomationProperties.Name="打开最新输出所在的文件夹" />
                                         <Button Grid.Column="4" Content="✕" Click="RemoveItem_Click"
                                                 FontSize="12" Padding="6,0" MinWidth="28" MinHeight="24"
                                                 VerticalAlignment="Center" ToolTip.Tip="从队列移除"

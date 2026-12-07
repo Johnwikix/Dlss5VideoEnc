@@ -33,7 +33,15 @@ internal sealed class QueueItem : INotifyPropertyChanged
     public bool IsImage => StillImage.IsImageFile(InputPath);
 
     public string? LatestOutput { get; private set; }
-    public bool HasLatestOutput => LatestOutput is not null;
+    private bool _openingOutput;
+    public bool CanOpenOutput => LatestOutput is not null && !_openingOutput;
+    public string OpenOutputText => _openingOutput ? "打开中…" : "打开输出目录";
+
+    public void SetOpeningOutput(bool opening)
+    {
+        _openingOutput = opening;
+        Raise(nameof(CanOpenOutput), nameof(OpenOutputText));
+    }
 
     public VideoInfo? Video { get; private set; }
     public QueueItemState State { get; private set; } = QueueItemState.Waiting;
@@ -96,7 +104,7 @@ internal sealed class QueueItem : INotifyPropertyChanged
     public void SetDone(TranscodeResult result, bool interpolated, int multiplier)
     {
         LatestOutput = result.OutputPath;
-        Raise(nameof(LatestOutput), nameof(HasLatestOutput));
+        Raise(nameof(LatestOutput), nameof(CanOpenOutput));
         if (IsImage)
         {
             SetState(QueueItemState.Done,

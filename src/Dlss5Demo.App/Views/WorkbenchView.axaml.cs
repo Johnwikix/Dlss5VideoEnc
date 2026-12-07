@@ -11,6 +11,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Threading.Channels;
 
 namespace Dlss5Demo.App.Views;
 
@@ -44,6 +45,14 @@ public partial class WorkbenchView : UserControl
     /// <summary>批量队列：顺序逐项转码，设置对整批共用。</summary>
     private readonly ObservableCollection<QueueItem> _queue = [];
     private QueueItem? _runningItem;
+    private readonly Channel<(QueueItem Item, string Path)> _outputDirectoryRequests =
+        Channel.CreateUnbounded<(QueueItem, string)>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+            SingleWriter = true,
+            // Signal the waiting launcher inline to avoid a thread-pool callback.
+            AllowSynchronousContinuations = true,
+        });
 
     /// <summary>当前管线任务；窗口关闭后用于等待 native 清理完成再退进程。</summary>
     public Task PipelineTask => _pipelineTask ?? Task.CompletedTask;
@@ -89,6 +98,9 @@ public partial class WorkbenchView : UserControl
         {
             if (args.Property.Name == nameof(Slider.Value)) QualityValue.Text = ((int)QualitySlider.Value).ToString(CultureInfo.InvariantCulture);
         };
+
+        // Thread startup can stall after the GPU pipeline releases its native session.
+        new Thread(OpenOutputDirectories) { IsBackground = true, Name = "Output folder launcher" }.Start();
     }
 
     /// <summary>由外壳在 XAML 构造完成后注入共享会话：应用保存的设置并建立 NR 版本列表。</summary>
@@ -117,6 +129,7 @@ public partial class WorkbenchView : UserControl
     {
         if (_closed) return;
         _closed = true;
+        _outputDirectoryRequests.Writer.Complete();
         _previewRenderTimer.Stop();
         if (_session is { } session)
         {
@@ -494,19 +507,61 @@ public partial class WorkbenchView : UserControl
 
     private void OpenLatestOutput_Click(object? sender, RoutedEventArgs e)
     {
-        if ((sender as Button)?.DataContext is not QueueItem { LatestOutput: { } path }) return;
-        if (!File.Exists(path))
-        {
-            StatusText.Text = $"输出文件已移走或删除：{Path.GetFileName(path)}";
-            return;
-        }
+        if ((sender as Button)?.DataContext is not QueueItem { CanOpenOutput: true, LatestOutput: { } path } item) return;
 
-        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose(); }
-        catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
+        item.SetOpeningOutput(true);
+        if (!_outputDirectoryRequests.Writer.TryWrite((item, path)))
+            item.SetOpeningOutput(false);
+    }
+
+    private void OpenOutputDirectories()
+    {
+        var requests = _outputDirectoryRequests.Reader;
+        while (requests.WaitToReadAsync().AsTask().GetAwaiter().GetResult())
         {
-            StatusText.Text = "无法打开输出文件：" + error.Message;
-            Log(StatusText.Text);
+            while (requests.TryRead(out var request))
+            {
+                string? errorMessage = null;
+                try
+                {
+                    if (!TryOpenOutputDirectory(request.Path))
+                        errorMessage = $"输出目录不存在：{Path.GetDirectoryName(request.Path)}";
+                }
+                catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or ArgumentException
+                    or UnauthorizedAccessException or NotSupportedException)
+                {
+                    errorMessage = "无法打开输出目录：" + error.Message;
+                }
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    request.Item.SetOpeningOutput(false);
+                    if (_closed || errorMessage is null) return;
+                    StatusText.Text = errorMessage;
+                    Log(errorMessage);
+                });
+            }
         }
+    }
+
+    private static bool TryOpenOutputDirectory(string path)
+    {
+        var directory = Path.GetDirectoryName(Path.GetFullPath(path));
+        Serilog.Log.Debug("请求打开输出目录: {Directory}", directory);
+        if (directory is null || !Directory.Exists(directory)) return false;
+
+        // Explorer splits unquoted paths containing commas. Keep a root's trailing
+        // separator away from the closing quote by addressing the root as "\.".
+        var argument = Path.EndsInDirectorySeparator(directory) ? Path.Combine(directory, ".") : directory;
+        using var explorer = Process.Start(new ProcessStartInfo
+        {
+            // GetFolderPath calls into the shell, which can stall after NGX teardown.
+            FileName = Path.GetFullPath(Path.Combine(Environment.SystemDirectory, "..", "explorer.exe")),
+            Arguments = $"\"{argument}\"",
+            UseShellExecute = false,
+        });
+        Serilog.Log.Debug("已启动资源管理器: {Directory}", directory);
+        return true;
     }
 
     private async void Browse_Click(object? sender, RoutedEventArgs e)
@@ -526,38 +581,34 @@ public partial class WorkbenchView : UserControl
         AddFiles(files.Select(file => file.TryGetLocalPath()).Where(path => path is { Length: > 0 })!);
     }
 
-    private static string? ExistingVideoDirectory(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path)) return null;
-        try
-        {
-            var directory = Path.GetDirectoryName(Path.GetFullPath(path.Trim().Trim('"')));
-            return Directory.Exists(directory) ? directory : null;
-        }
-        catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException) { return null; }
-    }
-
-    private void OpenVideoFolder_Click(object? sender, RoutedEventArgs e) => OpenVideoDirectory((QueueList.SelectedItem as QueueItem)?.InputPath);
-
-    private void OpenVideoDirectory(string? path)
+    private void OpenVideoFolder_Click(object? sender, RoutedEventArgs e)
     {
         try
         {
-            var directory = ExistingVideoDirectory(path);
-            if (directory == null) { Log("目录不存在，请检查输入路径。"); return; }
-            var fullPath = Path.GetFullPath(path!.Trim().Trim('"'));
-            if (File.Exists(fullPath))
-            {
-                // Unicode shell item IDs avoid Explorer's command-line parsing
-                // ambiguities for filenames containing commas and brackets.
-                Marshal.ThrowExceptionForHR(SHParseDisplayName(fullPath, 0, out var item, 0, out _));
-                try { Marshal.ThrowExceptionForHR(SHOpenFolderAndSelectItems(item, 0, 0, 0)); }
-                finally { Marshal.FreeCoTaskMem(item); }
-            }
-            else Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true })?.Dispose();
+            if (!TryOpenContainingDirectory((QueueList.SelectedItem as QueueItem)?.InputPath))
+                Log("目录不存在，请检查输入路径。");
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or ArgumentException or NotSupportedException or COMException)
         { Log("无法打开目录：" + error.Message); }
+    }
+
+    private static bool TryOpenContainingDirectory(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        var fullPath = Path.GetFullPath(path.Trim().Trim('"'));
+        var directory = Path.GetDirectoryName(fullPath);
+        if (directory == null || !Directory.Exists(directory)) return false;
+
+        if (File.Exists(fullPath))
+        {
+            // Unicode shell item IDs avoid Explorer's command-line parsing
+            // ambiguities for filenames containing commas and brackets.
+            Marshal.ThrowExceptionForHR(SHParseDisplayName(fullPath, 0, out var item, 0, out _));
+            try { Marshal.ThrowExceptionForHR(SHOpenFolderAndSelectItems(item, 0, 0, 0)); }
+            finally { Marshal.FreeCoTaskMem(item); }
+        }
+        else Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true })?.Dispose();
+        return true;
     }
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]

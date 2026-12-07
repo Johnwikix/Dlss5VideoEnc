@@ -154,7 +154,7 @@ dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 output-hdr.mp4 --
 
 迁移按文件粒度处理：内容相同的文件只保留一份；同名但内容不同的文件不会被覆盖，而是另存为 `nvngx_dlssnr (2).dll` 之类的副本；只读目录下复制成功但源文件删不掉时保留源文件并在结果里说明。迁移会改变版本 ID 前缀（`runtime/` ↔ `custom/`），已保存的选择自动重映射；新目录中的 DLL 随即出现在工作台的「NR 版本」列表里。
 
-队列工具栏的「打开目录」在资源管理器中定位选中的源文件。每项的「打开输出」用系统默认应用打开最近一次成功生成的文件。「重置已完成」把已结束的项恢复为待处理，保留已有输出。
+队列工具栏的「打开目录」在资源管理器中定位选中的源文件。每项的「打开输出目录」在资源管理器中打开最近一次成功结果所在的文件夹。「重置已完成」把已结束的项恢复为待处理，保留已有输出。
 
 窗口和 EXE 图标已统一为适合小尺寸的双色扁平图标，矢量源与生成工具见 `src/Dlss5Demo.App/Assets/dlss5-video-enc.svg` 与 `tools\generate-icon.py`（MSIX 资产由 `tools\generate-msix-assets.py` 生成，需要 Pillow）。
 
