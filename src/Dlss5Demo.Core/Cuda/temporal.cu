@@ -1,11 +1,27 @@
 // Optical flow is estimated by NVOFA. These kernels keep its preparation,
-// confidence checks and correction history on the device (SDR RGBA8).
+// confidence checks and correction history on the device (RGBA8 or RGBA16F).
 __device__ float lerp_exact(float a,float b,float t,int fused) {
     return fused ? __fmaf_rn(a,1.f-t,b*t) : a*(1.f-t)+b*t;
 }
-__device__ float3 rgb(const unsigned char* p) {
+__device__ float decode_half(unsigned short bits) {
+    float value;
+    asm("cvt.f32.f16 %0, %1;" : "=f"(value) : "h"(bits));
+    return value;
+}
+__device__ unsigned short encode_half(float value) {
+    unsigned short bits;
+    value=fminf(fmaxf(value,-65504.f),65504.f);
+    asm("cvt.rn.f16.f32 %0, %1;" : "=h"(bits) : "f"(value));
+    return bits;
+}
+__device__ float3 rgb(const unsigned char* p,int hdr) {
+    if(hdr) {
+        const unsigned short* bits=(const unsigned short*)p;
+        return make_float3(decode_half(bits[0]),decode_half(bits[1]),decode_half(bits[2]));
+    }
     return make_float3(__fdiv_rn((float)p[0],255.f),__fdiv_rn((float)p[1],255.f),__fdiv_rn((float)p[2],255.f));
 }
+__device__ bool finite_rgb(float3 value) {return isfinite(value.x)&&isfinite(value.y)&&isfinite(value.z);}
 __device__ float3 sample(const float4* image,float x,float y,int w,int h,int fused) {
     int x0=(int)x,y0=(int)y,x1=min(x0+1,w-1),y1=min(y0+1,h-1); float ax=x-x0,ay=y-y0;
     float4 a=image[y0*w+x0],b=image[y0*w+x1],c=image[y1*w+x0],d=image[y1*w+x1];
@@ -14,10 +30,16 @@ __device__ float3 sample(const float4* image,float x,float y,int w,int h,int fus
         lerp_exact(lerp_exact(a.z,b.z,ax,fused),lerp_exact(c.z,d.z,ax,fused),ay,fused));
 }
 __device__ bool valid(float x,float y,int w,int h) { return isfinite(x)&&isfinite(y)&&x>=0&&y>=0&&x<=w-1&&y<=h-1; }
-extern "C" __global__ void gray(const unsigned char* input,int pitch,unsigned char* output,int op,int w,int h,int aw,int ah) {
+extern "C" __global__ void gray(const unsigned char* input,int pitch,unsigned char* output,int op,int w,int h,int aw,int ah,int hdr) {
     int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
     if(x>=aw||y>=ah)return;
-    const unsigned char* p=input+min(y,h-1)*pitch+min(x,w-1)*4;
+    const unsigned char* p=input+min(y,h-1)*pitch+min(x,w-1)*(hdr ? 8 : 4);
+    if(hdr) {
+        float3 color=rgb(p,1);
+        float luma=255.f*(.299f*color.x+.587f*color.y+.114f*color.z);
+        output[y*op+x]=isfinite(luma) ? (unsigned char)__float2int_rn(fminf(fmaxf(luma,0.f),255.f)) : 0;
+        return;
+    }
     int s=77*p[0]+150*p[1]+29*p[2]; output[y*op+x]=(s+127+((s>>8)&1))>>8;
 }
 extern "C" __global__ void expand(const unsigned char* packed,int pp,const unsigned char* costs,int cp,
@@ -36,12 +58,15 @@ extern "C" __global__ void expand(const unsigned char* packed,int pp,const unsig
     motion[p]=bad ? make_float2(0,0) : make_float2(mx,my); rejected[p]=bad;
 }
 extern "C" __global__ void prepare(const unsigned char* input,int pitch,const float4* previous,float4* current,
-    const float2* motion,float* errors,int w,int h,int hasPrevious,int fused) {
+    const float2* motion,float* errors,int w,int h,int hasPrevious,int fused,int hdr) {
     int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
-    if(x>=w||y>=h)return; int p=y*w+x;float3 color=rgb(input+y*pitch+x*4);
+    if(x>=w||y>=h)return; int p=y*w+x;float3 color=rgb(input+y*pitch+x*(hdr ? 8 : 4),hdr);
+    if(hdr)
+        color=make_float3(__fdiv_rn(color.x,1.f+fabsf(color.x)),__fdiv_rn(color.y,1.f+fabsf(color.y)),__fdiv_rn(color.z,1.f+fabsf(color.z)));
     float3 old=make_float3(previous[p].x,previous[p].y,previous[p].z); bool ok=true;
     if(hasPrevious) {float px=x+motion[p].x,py=y+motion[p].y;ok=valid(px,py,w,h);if(ok)old=sample(previous,px,py,w,h,fused);}
-    errors[p]=ok ? fmaxf(fabsf(color.x-old.x),fmaxf(fabsf(color.y-old.y),fabsf(color.z-old.z))) : __int_as_float(0x7f800000);
+    errors[p]=ok&&(!hdr||(finite_rgb(color)&&finite_rgb(old)))
+        ? fmaxf(fabsf(color.x-old.x),fmaxf(fabsf(color.y-old.y),fabsf(color.z-old.z))) : __int_as_float(0x7f800000);
     current[p]=make_float4(color.x,color.y,color.z,0);
 }
 extern "C" __global__ void scene(const float* errors,unsigned* reset,int w,int h,int first) {
@@ -92,18 +117,33 @@ __device__ float blend(float correction,float history,float confidence,float wei
     return lerp_exact(correction,safe,weight*confidence,fused);
 }
 __device__ unsigned char encode(float value){return (unsigned char)__float2int_rn(fminf(fmaxf(value,0.f),1.f)*255.f);}
+__device__ void write_hdr(unsigned char* dest,float3 color) {
+    unsigned short* p=(unsigned short*)dest;
+    p[0]=encode_half(color.x); p[1]=encode_half(color.y); p[2]=encode_half(color.z);
+    if((p[3]&0x7c00)==0x7c00)p[3]=0x3c00;
+}
 extern "C" __global__ void accumulate(const unsigned char* input,int ip,unsigned char* output,int op,
-    const float4* previous,float4* next,const float2* motion,const float* errors,const unsigned* reset,int w,int h,float weight,int fused){
+    const float4* previous,float4* next,const float2* motion,const float* errors,const unsigned* reset,int w,int h,float weight,int fused,int hdr){
     int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
-    if(x>=w||y>=h)return;int p=y*w+x;unsigned char* dest=output+y*op+x*4;
-    float3 original=rgb(input+y*ip+x*4),raw=rgb(dest),correction=make_float3(raw.x-original.x,raw.y-original.y,raw.z-original.z);
+    if(x>=w||y>=h)return;int p=y*w+x,pixelBytes=hdr ? 8 : 4;
+    unsigned char* dest=output+y*op+x*pixelBytes;
+    float3 original=rgb(input+y*ip+x*pixelBytes,hdr),raw=rgb(dest,hdr);
+    if(hdr&&(!finite_rgb(original)||!finite_rgb(raw))) {
+        float invalid=__int_as_float(0x7fc00000);
+        next[p]=make_float4(invalid,invalid,invalid,0);
+        write_hdr(dest,finite_rgb(original) ? original : make_float3(0,0,0));
+        return;
+    }
+    float3 correction=make_float3(raw.x-original.x,raw.y-original.y,raw.z-original.z);
     float confidence=!*reset&&weight>0&&errors[p]<.10f ? confidence_at(errors,motion,x,y,w,h) : 0;
     float px=x+motion[p].x,py=y+motion[p].y;
     if(confidence>0&&valid(px,py,w,h)){
         float3 old=sample(previous,px,py,w,h,fused);
         if(isfinite(old.x)&&isfinite(old.y)&&isfinite(old.z)){
             correction=make_float3(blend(correction.x,old.x,confidence,weight,fused),blend(correction.y,old.y,confidence,weight,fused),blend(correction.z,old.z,confidence,weight,fused));
-            dest[0]=encode(original.x+correction.x);dest[1]=encode(original.y+correction.y);dest[2]=encode(original.z+correction.z);
+            float3 color=make_float3(original.x+correction.x,original.y+correction.y,original.z+correction.z);
+            if(hdr)write_hdr(dest,color);
+            else {dest[0]=encode(color.x);dest[1]=encode(color.y);dest[2]=encode(color.z);}
         }
     }
     next[p]=make_float4(correction.x,correction.y,correction.z,0);

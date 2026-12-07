@@ -23,10 +23,11 @@ internal sealed unsafe partial class CudaVideoContext
     private void SubmitTemporal(nint kernel, int width, int height, void** args)
         => Check(cuLaunchKernel(kernel, (uint)((width + 31) / 32), (uint)((height + 7) / 8), 1, 32, 8, 1, 0, _stream, args, null));
 
-    internal void TemporalGray(nint input, int pitch, nint output, int outputPitch, int width, int height, int alignedWidth, int alignedHeight)
+    internal void TemporalGray(nint input, int pitch, nint output, int outputPitch, int width, int height, int alignedWidth, int alignedHeight, bool hdr = false)
     {
         using var scope = Enter();
-        void** args = stackalloc void*[8] { &input, &pitch, &output, &outputPitch, &width, &height, &alignedWidth, &alignedHeight };
+        int hdrPixels = hdr ? 1 : 0;
+        void** args = stackalloc void*[9] { &input, &pitch, &output, &outputPitch, &width, &height, &alignedWidth, &alignedHeight, &hdrPixels };
         SubmitTemporal(_grayKernel, alignedWidth, alignedHeight, args);
         Check(cuStreamSynchronize(_stream)); // NVOFA owns a different stream.
     }
@@ -42,11 +43,11 @@ internal sealed unsafe partial class CudaVideoContext
     }
 
     internal bool TemporalPrepare(nint input, int pitch, nint previous, nint current, nint motion, nint errors,
-        nint reset, nint resetHost, int width, int height, bool hasPrevious, int fused)
+        nint reset, nint resetHost, int width, int height, bool hasPrevious, int fused, bool hdr = false)
     {
         using var scope = Enter();
-        int has = hasPrevious ? 1 : 0, first = hasPrevious ? 0 : 1;
-        void** prepare = stackalloc void*[10] { &input, &pitch, &previous, &current, &motion, &errors, &width, &height, &has, &fused };
+        int has = hasPrevious ? 1 : 0, first = hasPrevious ? 0 : 1, hdrPixels = hdr ? 1 : 0;
+        void** prepare = stackalloc void*[11] { &input, &pitch, &previous, &current, &motion, &errors, &width, &height, &has, &fused, &hdrPixels };
         SubmitTemporal(_prepareKernel, width, height, prepare);
         void** scene = stackalloc void*[5] { &errors, &reset, &width, &height, &first };
         SubmitTemporal(_sceneKernel, 1, 1, scene);
@@ -65,10 +66,11 @@ internal sealed unsafe partial class CudaVideoContext
     }
 
     internal void TemporalAccumulate(nint input, int inputPitch, nint output, int outputPitch, nint previous, nint next,
-        nint motion, nint errors, nint reset, int width, int height, float weight, int fused)
+        nint motion, nint errors, nint reset, int width, int height, float weight, int fused, bool hdr = false)
     {
         using var scope = Enter();
-        void** args = stackalloc void*[13] { &input, &inputPitch, &output, &outputPitch, &previous, &next, &motion, &errors, &reset, &width, &height, &weight, &fused };
+        int hdrPixels = hdr ? 1 : 0;
+        void** args = stackalloc void*[14] { &input, &inputPitch, &output, &outputPitch, &previous, &next, &motion, &errors, &reset, &width, &height, &weight, &fused, &hdrPixels };
         SubmitTemporal(_accumulateKernel, width, height, args);
     }
 
@@ -88,28 +90,28 @@ internal sealed unsafe partial class CudaVideoContext
         public nuint DestinationPitch, Width, Height;
     }
 
-    internal void UploadRgbaRows(byte* source, nint staging, nint destination, int pitch, int width, int height)
+    internal void UploadRgbaRows(byte* source, nint staging, nint destination, int pitch, int rowBytes, int height)
     {
         using var scope = Enter();
-        long bytes = checked((long)width * height * 4);
+        long bytes = checked((long)rowBytes * height);
         Buffer.MemoryCopy(source, (void*)staging, bytes, bytes);
-        var copy = new MemoryCopy2D { SourceType = 1, SourceHost = staging, SourcePitch = (nuint)(width * 4),
+        var copy = new MemoryCopy2D { SourceType = 1, SourceHost = staging, SourcePitch = (nuint)rowBytes,
             DestinationType = 2, DestinationDevice = (ulong)destination, DestinationPitch = (nuint)pitch,
-            Width = (nuint)(width * 4), Height = (nuint)height };
+            Width = (nuint)rowBytes, Height = (nuint)height };
         Check(cuMemcpy2DAsync(&copy, _stream));
         // The next kernel runs on this same stream. The caller owns staging
         // until DownloadRgbaRows or FinishTemporal has joined the stream.
     }
 
-    internal void DownloadRgbaRows(nint source, int pitch, nint staging, byte* destination, int width, int height)
+    internal void DownloadRgbaRows(nint source, int pitch, nint staging, byte* destination, int rowBytes, int height)
     {
         using var scope = Enter();
         var copy = new MemoryCopy2D { SourceType = 2, SourceDevice = (ulong)source, SourcePitch = (nuint)pitch,
-            DestinationType = 1, DestinationHost = staging, DestinationPitch = (nuint)(width * 4),
-            Width = (nuint)(width * 4), Height = (nuint)height };
+            DestinationType = 1, DestinationHost = staging, DestinationPitch = (nuint)rowBytes,
+            Width = (nuint)rowBytes, Height = (nuint)height };
         Check(cuMemcpy2DAsync(&copy, _stream));
         Check(cuStreamSynchronize(_stream));
-        long bytes = checked((long)width * height * 4);
+        long bytes = checked((long)rowBytes * height);
         Buffer.MemoryCopy((void*)staging, destination, bytes, bytes);
     }
 

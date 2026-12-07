@@ -650,16 +650,34 @@ public static partial class DlssVideoPipeline
 
     private static unsafe void NormalizeHdrFrame(ushort* buffer, int values)
     {
-        for (var index = 0; index < values; index++)
-            buffer[index] = (ushort)BitConverter.HalfToInt16Bits((Half)(buffer[index] / 65535f));
+        fixed (ushort* table = HdrChannelTables.ToHalf)
+            for (var index = 0; index < values; index++)
+                buffer[index] = table[buffer[index]];
     }
 
     private static unsafe void ConvertHdrToRgba64(ushort* sourceHalf, ushort* destination, int values)
     {
-        for (var index = 0; index < values; index++)
+        fixed (ushort* table = HdrChannelTables.ToUnorm)
+            for (var index = 0; index < values; index++)
+                destination[index] = table[sourceHalf[index]];
+    }
+
+    private static class HdrChannelTables
+    {
+        internal static readonly ushort[] ToHalf = new ushort[ushort.MaxValue + 1];
+        internal static readonly ushort[] ToUnorm = new ushort[ushort.MaxValue + 1];
+        internal static readonly byte[] ToPreview = new byte[ushort.MaxValue + 1];
+
+        static HdrChannelTables()
         {
-            var value = (float)BitConverter.Int16BitsToHalf((short)sourceHalf[index]);
-            destination[index] = (ushort)Math.Clamp(MathF.Round(value * 65535f), 0, 65535);
+            // Evaluate the original rounding and clamping once for every channel bit pattern.
+            for (var bits = 0; bits < ToHalf.Length; bits++)
+            {
+                ToHalf[bits] = BitConverter.HalfToUInt16Bits((Half)(bits / 65535f));
+                var value = (float)BitConverter.UInt16BitsToHalf((ushort)bits);
+                ToUnorm[bits] = (ushort)Math.Clamp(MathF.Round(value * 65535f), 0, 65535);
+                ToPreview[bits] = ToSrgbByte(Math.Clamp(value, 0, 1));
+            }
         }
     }
 
@@ -710,20 +728,20 @@ public static partial class DlssVideoPipeline
     internal static unsafe void FillHdrPreview(ushort* source, int width, int height,
         Span<byte> result, int targetWidth, int targetHeight)
     {
-        for (var y = 0; y < targetHeight; y++)
+        fixed (byte* table = HdrChannelTables.ToPreview)
         {
-            var row = (int)((long)y * height / targetHeight) * width;
-            for (var x = 0; x < targetWidth; x++)
+            for (var y = 0; y < targetHeight; y++)
             {
-                var pixel = row + (int)((long)x * width / targetWidth);
-                var index = y * targetWidth + x;
-                var r = Math.Clamp((float)BitConverter.Int16BitsToHalf((short)source[pixel * 4]), 0, 1);
-                var g = Math.Clamp((float)BitConverter.Int16BitsToHalf((short)source[pixel * 4 + 1]), 0, 1);
-                var b = Math.Clamp((float)BitConverter.Int16BitsToHalf((short)source[pixel * 4 + 2]), 0, 1);
-                result[index * 4] = ToSrgbByte(r);
-                result[index * 4 + 1] = ToSrgbByte(g);
-                result[index * 4 + 2] = ToSrgbByte(b);
-                result[index * 4 + 3] = 255;
+                var row = source + (int)((long)y * height / targetHeight) * width * 4;
+                var output = result.Slice(y * targetWidth * 4, targetWidth * 4);
+                for (var x = 0; x < targetWidth; x++)
+                {
+                    var pixel = row + (int)((long)x * width / targetWidth) * 4;
+                    output[x * 4] = table[pixel[0]];
+                    output[x * 4 + 1] = table[pixel[1]];
+                    output[x * 4 + 2] = table[pixel[2]];
+                    output[x * 4 + 3] = 255;
+                }
             }
         }
     }

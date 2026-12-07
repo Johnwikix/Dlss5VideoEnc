@@ -342,8 +342,8 @@ internal sealed unsafe class NvidiaOpticalFlow : IDisposable
     internal DeviceFlow CalculateDevice(CudaVideoContext cuda, nint rgba, int pitch, bool reset)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_deviceOnly || _hdr || cuda.DeviceId != 0) throw new InvalidOperationException("Unsupported device optical flow input.");
-        cuda.TemporalGray(rgba, pitch, (nint)_pointers[_nextInput], (int)_pitches[_nextInput], _width, _height, _alignedWidth, _alignedHeight);
+        if (!_deviceOnly || cuda.DeviceId != 0) throw new InvalidOperationException("Unsupported device optical flow input.");
+        cuda.TemporalGray(rgba, pitch, (nint)_pointers[_nextInput], (int)_pitches[_nextInput], _width, _height, _alignedWidth, _alignedHeight, _hdr);
         bool clear = !_hasPrevious || reset;
         Check(_push(_context), "cuCtxPushCurrent");
         try

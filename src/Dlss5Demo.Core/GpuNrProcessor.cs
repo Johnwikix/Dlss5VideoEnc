@@ -12,6 +12,8 @@ internal sealed unsafe class GpuNrProcessor : IDisposable
     private readonly List<IDisposable> _owned = [];
     private readonly DlssNrHost _host;
     private readonly int _width, _height;
+    private readonly bool _hdr;
+    private readonly int _rowBytes;
     private readonly bool _history;
     private readonly int _fused = Fma.IsSupported ? 1 : 0;
     private readonly float _weight;
@@ -26,12 +28,12 @@ internal sealed unsafe class GpuNrProcessor : IDisposable
 
     internal static GpuNrProcessor? TryCreate(DlssNrHost host, int width, int height, bool hdr, double fps)
     {
-        if (hdr || !host.MotionGuidance || !host.UseGpuTemporalProcessing) return null;
-        var processor = new GpuNrProcessor(host, width, height, fps);
+        if (!host.MotionGuidance || !host.UseGpuTemporalProcessing) return null;
+        var processor = new GpuNrProcessor(host, width, height, hdr, fps);
         try
         {
             processor.Initialize();
-            PipelineLog.Info("光流/历史显存管线：CUDA 灰度 → NVOFA → CUDA 运动验证 → 共享显存 NR → CUDA 历史累积；回读切镜标志，像素可直接交给 GPU 后续阶段。");
+            PipelineLog.Info($"光流/历史显存管线（{(hdr ? "RGBA16F" : "RGBA8")}）：CUDA 灰度 → NVOFA → CUDA 运动验证 → 共享显存 NR → CUDA 历史累积。");
             return processor;
         }
         catch (Exception error) when (error is EntryPointNotFoundException or DllNotFoundException or InvalidOperationException)
@@ -47,9 +49,11 @@ internal sealed unsafe class GpuNrProcessor : IDisposable
         }
     }
 
-    private GpuNrProcessor(DlssNrHost host, int width, int height, double fps)
+    private GpuNrProcessor(DlssNrHost host, int width, int height, bool hdr, double fps)
     {
         _host = host; _width = width; _height = height; _history = host.TemporalStabilization;
+        _hdr = hdr;
+        _rowBytes = checked(width * (hdr ? 8 : 4));
         double seconds = double.IsFinite(fps) && fps > 0 ? 1 / fps : 1 / 60.0;
         _weight = seconds <= .25 ? (float)Math.Exp(-seconds / .12) : 0;
     }
@@ -71,7 +75,7 @@ internal sealed unsafe class GpuNrProcessor : IDisposable
                 throw new InvalidOperationException("NR 共享显存布局不可用。");
             _shared[slot, kind] = Own(new CudaVideoContext.SharedBuffer(_cuda, handle, allocation, bytes, pitch, luid));
         }
-        _flow = Own(NvidiaOpticalFlow.TryCreate(_width, _height, false, _host.FineMotion ? 1 : 4, deviceOnly: true)
+        _flow = Own(NvidiaOpticalFlow.TryCreate(_width, _height, _hdr, _host.FineMotion ? 1 : 4, deviceOnly: true)
             ?? throw new InvalidOperationException("NVOFA 设备路径不可用。"));
         long pixels = checked((long)_width * _height);
         _motion = Device(pixels * 8); _rejected = Device(pixels); _reset = Device(4);
@@ -87,20 +91,20 @@ internal sealed unsafe class GpuNrProcessor : IDisposable
     internal void Process(byte* input, byte* output)
     {
         int slot = NextSlot();
-        if (_staging == 0) _staging = Own(new CudaVideoContext.PinnedAllocation(_cuda, checked((nuint)(_width * (long)_height * 4)))).Data;
+        if (_staging == 0) _staging = Own(new CudaVideoContext.PinnedAllocation(_cuda, checked((nuint)_rowBytes * (nuint)_height))).Data;
         var color = _shared[slot, 0]; var result = _shared[slot, 2];
         long stamp = _metrics.Start();
-        _cuda.UploadRgbaRows(input, _staging, color.Data, color.Pitch, _width, _height);
+        _cuda.UploadRgbaRows(input, _staging, color.Data, color.Pitch, _rowBytes, _height);
         _metrics.Record(0, stamp);
         stamp = ProcessShared(slot);
-        _cuda.DownloadRgbaRows(result.Data, result.Pitch, _staging, output, _width, _height);
+        _cuda.DownloadRgbaRows(result.Data, result.Pitch, _staging, output, _rowBytes, _height);
         _metrics.Record(4, stamp); _frames++;
     }
 
     internal void ProcessDevice(CudaVideoFrame input, CudaVideoFrame output)
     {
-        if (input.Width != _width || input.Height != _height || output.Width != _width || output.Height != _height)
-            throw new ArgumentException("NR 设备帧尺寸不符。");
+        if (_hdr || input.Width != _width || input.Height != _height || output.Width != _width || output.Height != _height)
+            throw new ArgumentException("NR 设备帧需要同尺寸的 8 位像素。");
         int slot = NextSlot();
         var color = _shared[slot, 0]; var result = _shared[slot, 2];
         long stamp = _metrics.Start();
@@ -130,7 +134,7 @@ internal sealed unsafe class GpuNrProcessor : IDisposable
         if (_history)
         {
             reset = _cuda.TemporalPrepare(color.Data, color.Pitch, _previousInput, _currentInput, _motion, _errors,
-                _reset, _resetHost, _width, _height, _frames != 0, _fused);
+                _reset, _resetHost, _width, _height, _frames != 0, _fused, _hdr);
             (_previousInput, _currentInput) = (_currentInput, _previousInput);
         }
         else { reset = _frames == 0; _cuda.SetDeviceFlag(_reset, reset ? 1u : 0u); }
@@ -142,7 +146,7 @@ internal sealed unsafe class GpuNrProcessor : IDisposable
         if (_history)
         {
             _cuda.TemporalAccumulate(color.Data, color.Pitch, result.Data, result.Pitch, _previousResidual, _nextResidual,
-                _motion, _errors, _reset, _width, _height, _weight, _fused);
+                _motion, _errors, _reset, _width, _height, _weight, _fused, _hdr);
             (_previousResidual, _nextResidual) = (_nextResidual, _previousResidual);
         }
         return stamp;

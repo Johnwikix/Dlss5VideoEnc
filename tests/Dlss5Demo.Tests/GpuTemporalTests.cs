@@ -11,9 +11,36 @@ internal static unsafe class GpuTemporalTests
         foreach (var size in new[] { (W: 1, H: 1), (W: 7, H: 9), (W: 39, H: 23), (W: 129, H: 257) })
         {
             Expansion(cuda, size.W, size.H);
-            foreach (double fps in new[] { 2d, 24d, 60d }) History(cuda, size.W, size.H, fps);
+            GrayHdr(cuda, size.W, size.H);
+            foreach (double fps in new[] { 2d, 24d, 60d })
+            {
+                History(cuda, size.W, size.H, fps, hdr: false);
+                History(cuda, size.W, size.H, fps, hdr: true);
+            }
         }
-        Console.WriteLine("PASS GPU optical-flow expansion, gray rounding, reset/rejection and correction history match CPU reference");
+        Console.WriteLine("PASS SDR/HDR GPU gray rounding, optical-flow expansion, reset/rejection and correction history match CPU reference");
+    }
+
+    private static void GrayHdr(CudaVideoContext cuda, int width, int height)
+    {
+        int alignedWidth = (width + 15) / 16 * 16, alignedHeight = (height + 15) / 16 * 16;
+        byte[] input = new byte[width * height * 8];
+        new Random(3741).NextBytes(input); // Include finite values, infinities and NaNs.
+        var half = MemoryMarshal.Cast<byte, Half>(input);
+        using var deviceInput = new CudaVideoContext.DeviceAllocation(cuda, (nuint)input.Length);
+        using var gray = new CudaVideoContext.DeviceAllocation(cuda, (nuint)(alignedWidth * alignedHeight));
+        cuda.WriteDevice(deviceInput.Data, input);
+        cuda.TemporalGray(deviceInput.Data, width * 8, gray.Data, alignedWidth, width, height, alignedWidth, alignedHeight, hdr: true);
+        byte[] actual = new byte[alignedWidth * alignedHeight];
+        cuda.ReadDevice(gray.Data, actual);
+        for (int y = 0; y < alignedHeight; y++)
+            for (int x = 0; x < alignedWidth; x++)
+            {
+                int pixel = (Math.Min(y, height - 1) * width + Math.Min(x, width - 1)) * 4;
+                float luma = 255 * (.299f * (float)half[pixel] + .587f * (float)half[pixel + 1] + .114f * (float)half[pixel + 2]);
+                byte expected = float.IsFinite(luma) ? (byte)Math.Clamp(MathF.Round(luma), 0, 255) : (byte)0;
+                Require(actual[y * alignedWidth + x] == expected, $"HDR GPU gray/padding differs at {x},{y}.");
+            }
     }
 
     private static void Expansion(CudaVideoContext cuda, int w, int h)
@@ -64,17 +91,20 @@ internal static unsafe class GpuTemporalTests
         }
     }
 
-    private static void History(CudaVideoContext cuda, int w, int h, double fps)
+    private static void History(CudaVideoContext cuda, int w, int h, double fps, bool hdr)
     {
         int pixels = w * h, fused = Fma.IsSupported ? 1 : 0;
+        int pitch = w * (hdr ? 8 : 4), frameBytes = pitch * h;
         float weight = 1 / fps <= .25 ? (float)Math.Exp(-1 / fps / .12) : 0;
         var owned = new List<IDisposable>();
         nint Allocate(int bytes) { var value = new CudaVideoContext.DeviceAllocation(cuda, (nuint)bytes); owned.Add(value); return value.Data; }
-        nint input = Allocate(pixels * 4), output = Allocate(pixels * 4), motion = Allocate(pixels * 8), rejected = Allocate(pixels), errors = Allocate(pixels * 4);
+        nint input = Allocate(frameBytes), output = Allocate(frameBytes), motion = Allocate(pixels * 8), rejected = Allocate(pixels), errors = Allocate(pixels * 4);
         nint previous = Allocate(pixels * 16), current = Allocate(pixels * 16), residual = Allocate(pixels * 16), next = Allocate(pixels * 16), reset = Allocate(4), half = Allocate(pixels * 4);
         using var flag = new CudaVideoContext.PinnedAllocation(cuda, 4);
-        var reference = new ReferenceTemporalStabilizer(w, h, false, fps, true);
-        byte[] source = new byte[pixels * 4], raw = new byte[source.Length], expected = new byte[source.Length], actual = new byte[source.Length];
+        var reference = new ReferenceTemporalStabilizer(w, h, hdr, fps, true);
+        byte[] source = new byte[frameBytes], raw = new byte[frameBytes], expected = new byte[frameBytes], actual = new byte[frameBytes];
+        var sourceHalf = MemoryMarshal.Cast<byte, Half>(source.AsSpan());
+        var rawHalf = MemoryMarshal.Cast<byte, Half>(raw.AsSpan());
         float[] vectors = new float[pixels * 2], expectedMotion = new float[vectors.Length], error = new float[pixels], actualErrors = new float[pixels];
         bool[] rejection = new bool[pixels]; byte[] rejectBytes = new byte[pixels];
         try
@@ -87,8 +117,24 @@ internal static unsafe class GpuTemporalTests
                     for (int c = 0; c < 4; c++)
                     {
                         int value = c == 3 ? (p * 29 + frame) % 256 : (x / 8 + y / 8 + c * 17 + (frame >= 20 ? 90 : 40) + frame % 3) % 200;
-                        source[p * 4 + c] = (byte)value;
-                        raw[p * 4 + c] = c == 3 ? (byte)value : (byte)Math.Clamp(value + (frame % 2 == 0 ? 25 : -12), 0, 255);
+                        int channel = p * 4 + c;
+                        if (hdr)
+                        {
+                            float color = c == 3 ? value / 255f : (value - 48) / 128f + (frame >= 20 ? 2f : 0f);
+                            sourceHalf[channel] = (Half)color;
+                            rawHalf[channel] = (Half)(color + (c == 3 ? 0 : frame % 2 == 0 ? .15f : -.08f));
+                        }
+                        else
+                        {
+                            source[channel] = (byte)value;
+                            raw[channel] = c == 3 ? (byte)value : (byte)Math.Clamp(value + (frame % 2 == 0 ? 25 : -12), 0, 255);
+                        }
+                    }
+                    if (hdr && frame == 11 && p % 7 == 0) sourceHalf[p * 4] = Half.NaN;
+                    if (hdr && frame == 16 && p % 13 == 0)
+                    {
+                        rawHalf[p * 4 + 1] = Half.PositiveInfinity;
+                        rawHalf[p * 4 + 3] = Half.NaN;
                     }
                     vectors[p * 2] = frame < 4 ? 0 : frame % 6 == 0 ? .375f : -.25f;
                     vectors[p * 2 + 1] = frame % 3 == 0 ? .75f : 0;
@@ -103,7 +149,7 @@ internal static unsafe class GpuTemporalTests
                 fixed (byte* s = source, e = expected)
                 {
                     expectedReset = reference.PrepareInput(s, expectedMotion, error);
-                    bool actualReset = cuda.TemporalPrepare(input, w * 4, previous, current, motion, errors, reset, flag.Data, w, h, frame != 0, fused);
+                    bool actualReset = cuda.TemporalPrepare(input, pitch, previous, current, motion, errors, reset, flag.Data, w, h, frame != 0, fused, hdr);
                     cuda.ReadDevice(errors, MemoryMarshal.AsBytes(actualErrors.AsSpan()));
                     for (int p = 0; p < pixels; p++) Require(error[p] == actualErrors[p], $"Input error differs {w}x{h}, frame {frame}, pixel {p}: {error[p]:R} vs {actualErrors[p]:R}");
                     Require(expectedReset == actualReset, "GPU scene/reset differs");
@@ -112,9 +158,10 @@ internal static unsafe class GpuTemporalTests
                     reference.SetPreparedFrame(expectedMotion, error, expectedReset); reference.Apply(s, e);
                 }
                 cuda.TemporalReliability(motion, rejected, errors, half, w * 4, reset, w, h, true);
-                cuda.TemporalAccumulate(input, w * 4, output, w * 4, residual, next, motion, errors, reset, w, h, weight, fused);
+                cuda.TemporalAccumulate(input, pitch, output, pitch, residual, next, motion, errors, reset, w, h, weight, fused, hdr);
                 cuda.ReadDevice(output, actual);
-                for (int p = 0; p < actual.Length; p++) Require(actual[p] == expected[p], $"History differs {w}x{h} fps={fps}, frame {frame}, byte {p}: {expected[p]} vs {actual[p]}");
+                for (int p = 0; p < actual.Length; p++) Require(actual[p] == expected[p],
+                    $"History differs {w}x{h} HDR={hdr} fps={fps}, frame {frame}, byte {p}: {expected[p]} vs {actual[p]}");
                 (previous, current) = (current, previous); (residual, next) = (next, residual);
             }
         }

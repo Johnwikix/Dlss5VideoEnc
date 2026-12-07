@@ -454,6 +454,23 @@ static unsafe void HdrPreviewSampling()
             var pixel = (y * height / targetHeight * width + x * width / targetWidth) * 4;
             Check(small.AsSpan((y * targetWidth + x) * 4, 4).SequenceEqual(full.AsSpan(pixel, 4)), "HDR preview sampling changed the displayed colors.");
         }
+
+    const int tableSide = 256;
+    var allBits = new ushort[tableSide * tableSide * 4];
+    for (var bits = 0; bits <= ushort.MaxValue; bits++)
+        allBits.AsSpan(bits * 4, 3).Fill((ushort)bits);
+    var colors = new byte[allBits.Length];
+    fixed (ushort* input = allBits)
+        DlssVideoPipeline.FillHdrPreview(input, tableSide, tableSide, colors, tableSide, tableSide);
+    for (var bits = 0; bits <= ushort.MaxValue; bits++)
+    {
+        var value = Math.Clamp((float)BitConverter.UInt16BitsToHalf((ushort)bits), 0, 1);
+        var srgb = value <= .0031308f ? value * 12.92f : 1.055f * MathF.Pow(value, 1 / 2.4f) - .055f;
+        byte expected = (byte)Math.Clamp(MathF.Round(srgb * 255f), 0, 255);
+        int pixel = bits * 4;
+        Check(colors[pixel] == expected && colors[pixel + 1] == expected && colors[pixel + 2] == expected && colors[pixel + 3] == 255,
+            $"HDR preview lookup changed half-float channel bits {bits:X4}.");
+    }
 }
 
 static async Task PipelineIntegration(string input)
