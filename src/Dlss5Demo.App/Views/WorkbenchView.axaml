@@ -18,15 +18,18 @@
         <!-- ============ 队列 ============ -->
         <Border Grid.Row="1" Classes="ToolCard" Padding="12,10">
             <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
-                <Grid Grid.Row="0" ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="8">
+                <Grid Grid.Row="0" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="8">
                     <Button x:Name="AddButton" Classes="Primary" Content="添加视频/图片" Click="Browse_Click"
                             Padding="16,6" />
-                    <Button Grid.Column="1" x:Name="ClearFinishedButton" Content="清空已完成"
+                    <Button Grid.Column="1" x:Name="ResetFinishedButton" Content="重置已完成"
+                            Click="ResetFinished_Click" IsEnabled="False"
+                            ToolTip.Tip="将已结束的队列项恢复为待处理，保留上次输出" />
+                    <Button Grid.Column="2" x:Name="ClearFinishedButton" Content="清空已完成"
                             Click="ClearFinished_Click" IsEnabled="False"
                             ToolTip.Tip="移除队列中已完成、失败与跳过的项" />
-                    <TextBlock Grid.Column="2" x:Name="QueueSummaryText" Text="队列 0 项" Classes="Caption"
+                    <TextBlock Grid.Column="3" x:Name="QueueSummaryText" Text="队列 0 项" Classes="Caption"
                                VerticalAlignment="Center" TextAlignment="Right" />
-                    <Button Grid.Column="3" x:Name="OpenVideoFolderButton" Click="OpenVideoFolder_Click"
+                    <Button Grid.Column="4" x:Name="OpenVideoFolderButton" Click="OpenVideoFolder_Click"
                             IsEnabled="False" ToolTip.Tip="在资源管理器中定位选中的源文件"
                             AutomationProperties.Name="打开源文件目录">
                         <StackPanel Orientation="Horizontal" Spacing="6">
@@ -36,7 +39,7 @@
                             <TextBlock Text="打开目录" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
-                    <Button Grid.Column="4" x:Name="CompareButton" Content="载入输出" Click="Compare_Click"
+                    <Button Grid.Column="5" x:Name="CompareButton" Content="载入输出" Click="Compare_Click"
                             IsEnabled="False" Padding="16,6" />
                 </Grid>
                 <Border Grid.Row="1" MinHeight="96" MaxHeight="176" Padding="4"
@@ -48,7 +51,7 @@
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10" Margin="8,5">
+                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="10" Margin="8,5">
                                         <Ellipse Width="10" Height="10" Fill="{Binding StatusBrush}"
                                                  VerticalAlignment="Center" />
                                         <TextBlock Grid.Column="1" Text="{Binding FileName}"
@@ -59,7 +62,11 @@
                                         <TextBlock Grid.Column="2" Text="{Binding StatusText}"
                                                    Foreground="{Binding StatusBrush}" FontSize="12"
                                                    VerticalAlignment="Center" />
-                                        <Button Grid.Column="3" Content="✕" Click="RemoveItem_Click"
+                                        <Button Grid.Column="3" Content="打开输出" Click="OpenLatestOutput_Click"
+                                                IsEnabled="{Binding HasLatestOutput}" ToolTip.Tip="{Binding LatestOutput}"
+                                                FontSize="12" Padding="8,0" MinHeight="24" VerticalAlignment="Center"
+                                                AutomationProperties.Name="打开最新的输出文件" />
+                                        <Button Grid.Column="4" Content="✕" Click="RemoveItem_Click"
                                                 FontSize="12" Padding="6,0" MinWidth="28" MinHeight="24"
                                                 VerticalAlignment="Center" ToolTip.Tip="从队列移除"
                                                 AutomationProperties.Name="移除队列项" />
@@ -91,22 +98,6 @@
                             <TextBlock x:Name="InfoText" Text="从队列中选择一项查看详情。" Classes="Caption" />
                             <TextBlock x:Name="HdrSourceText" Text="" TextWrapping="Wrap" FontSize="12"
                                        Foreground="{DynamicResource SystemFillColorCautionBrush}" />
-                            <StackPanel Classes="FormRow">
-                                <TextBlock Classes="FieldLabel" Text="输出文件" />
-                                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
-                                    <TextBox x:Name="OutputBox" PlaceholderText="输出文件路径"
-                                             TextChanged="OnOutputTextChanged" />
-                                    <Button Grid.Column="1" Content="另存为" Click="PickOutput_Click" />
-                                    <Button Grid.Column="2" x:Name="OpenOutputFolderButton" Width="32" Height="32"
-                                            Padding="6" Click="OpenOutputFolder_Click" IsEnabled="False"
-                                            ToolTip.Tip="在资源管理器中打开输出目录"
-                                            AutomationProperties.Name="打开输出目录">
-                                        <Path Width="16" Height="16" Stretch="Uniform" StrokeThickness="1.6"
-                                              Stroke="{Binding $parent[Button].Foreground}"
-                                              Data="M 3,6 L 9,6 L 11,8 L 21,8 L 21,19 L 3,19 Z M 3,11 L 21,11" />
-                                    </Button>
-                                </Grid>
-                            </StackPanel>
                         </StackPanel>
                     </Border>
 
@@ -153,7 +144,7 @@
                                         <ComboBoxItem Content="B · 轻量模型（310.9.16）" />
                                     </ComboBox>
                                     <TextBlock Classes="Caption" Margin="0,4,0,0"
-                                               Text="默认 A，保留旧模型效果。310.9.16 的自动档使用 B；310.8 仅有旧模型。下次开始队列时生效。" />
+                                               Text="默认 A，保留旧模型效果。310.9.16 的自动档使用 B。下次开始队列时生效。" />
                                 </StackPanel>
 
                                 <StackPanel>
@@ -571,12 +562,14 @@
         <!-- ============ 执行栏 ============ -->
         <Border Grid.Row="3" Classes="ToolCard" Padding="16,12">
             <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
-                <Grid Grid.Row="0" ColumnDefinitions="Auto,Auto,*" ColumnSpacing="8">
+                <Grid Grid.Row="0" ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="8">
                     <Button x:Name="StartButton" Classes="Primary" Content="开始处理" Click="Start_Click"
                             Padding="20,7" />
                     <Button Grid.Column="1" x:Name="CancelButton" Content="取消" Click="Cancel_Click"
                             IsEnabled="False" Padding="20,7" />
-                    <CheckBox Grid.Column="2" x:Name="FramesLimitBox" Content="仅处理前 60 帧（冒烟测试）"
+                    <CheckBox Grid.Column="2" x:Name="OverwriteOutputBox" Content="覆盖上次输出"
+                              ToolTip.Tip="输出保存在源文件同目录。勾选后，重跑成功时替换该项上次生成的同格式文件。" />
+                    <CheckBox Grid.Column="3" x:Name="FramesLimitBox" Content="仅处理前 60 帧（冒烟测试）"
                               HorizontalAlignment="Right" VerticalAlignment="Center" />
                 </Grid>
                 <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="12">

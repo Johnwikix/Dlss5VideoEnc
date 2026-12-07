@@ -58,6 +58,7 @@ public static partial class DlssVideoPipeline
 
         using (var reservation = OutputFileNames.Reserve(finalPath))
         {
+            finalPath = reservation.Path;
             var hostOptions = options.Dlss with
             {
                 ContinuousHistory = false,

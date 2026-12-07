@@ -45,9 +45,6 @@ public partial class WorkbenchView : UserControl
     private readonly ObservableCollection<QueueItem> _queue = [];
     private QueueItem? _runningItem;
 
-    /// <summary>程序化写详情卡（OutputBox 等）期间抑制其 TextChanged 回写队列项。</summary>
-    private bool _updatingDetail;
-
     /// <summary>当前管线任务；窗口关闭后用于等待 native 清理完成再退进程。</summary>
     public Task PipelineTask => _pipelineTask ?? Task.CompletedTask;
 
@@ -251,9 +248,14 @@ public partial class WorkbenchView : UserControl
     private void RefreshNrRuntimes(string? selectedId)
     {
         selectedId ??= string.Empty;
-        var entries = new List<NrRuntimeInfo> { new("", DemoPaths.RuntimeDllPath, "自动 · 激活版优先，其次按显卡代际匹配") };
+        var automatic = new NrRuntimeInfo("", DemoPaths.RuntimeDllPath, "自动 · 激活版优先，其次按显卡代际匹配");
+        var entries = new List<NrRuntimeInfo> { automatic };
         entries.AddRange(NrRuntimeCatalog.Discover());
-        var selected = entries.Find(item => string.Equals(item.Id, selectedId ?? "", StringComparison.OrdinalIgnoreCase));
+        var selected = entries.Find(item => string.Equals(item.Id, selectedId, StringComparison.OrdinalIgnoreCase));
+        // 旧的内置激活版已移除。只有这个已知 ID 缺失时才回退到可用的自动版本。
+        if (selected == null && selectedId.Equals("runtime/nvngx_dlssnr.dll", StringComparison.OrdinalIgnoreCase)
+            && File.Exists(automatic.DllPath))
+            selected = automatic;
         if (selected == null)
         {
             selected = new NrRuntimeInfo(selectedId, "", "已缺失 · " + selectedId);
@@ -426,45 +428,29 @@ public partial class WorkbenchView : UserControl
     private void UpdateQueueSummary()
     {
         var pending = _queue.Count(item => item.State == QueueItemState.Waiting);
-        var finished = _queue.Count(item => item.State is QueueItemState.Done or QueueItemState.Failed or QueueItemState.Cancelled or QueueItemState.Skipped);
+        var finished = _queue.Count(item => item.IsFinished);
         QueueSummaryText.Text = _queue.Count == 0
             ? "队列 0 项"
             : finished > 0 ? $"队列 {_queue.Count} 项 · 待处理 {pending} · 已结束 {finished}" : $"队列 {_queue.Count} 项 · 待处理 {pending}";
         QueueEmptyHint.IsVisible = _queue.Count == 0;
         ClearFinishedButton.IsEnabled = finished > 0;
+        ResetFinishedButton.IsEnabled = finished > 0 && !CancelButton.IsEnabled;
     }
 
     private void QueueList_SelectionChanged(object? sender, SelectionChangedEventArgs e)
         => ShowItemDetail();
 
-    /// <summary>详情卡显示选中队列项：探测规格、HDR 说明与输出路径（实际输出优先，其次手动指定）。</summary>
+    /// <summary>详情卡显示选中队列项的探测规格与 HDR 说明。</summary>
     private void ShowItemDetail()
     {
         var item = QueueList.SelectedItem as QueueItem;
-        _updatingDetail = true;
-        try
-        {
-            if (item is null)
-            {
-                InfoText.Text = "从队列中选择一项查看详情。";
-                HdrSourceText.Text = "";
-                OutputBox.Text = "";
-                OpenVideoFolderButton.IsEnabled = false;
-                return;
-            }
-            OpenVideoFolderButton.IsEnabled = File.Exists(item.InputPath);
-            InfoText.Text = item.Detail;
-            HdrSourceText.Text = item.Video?.IsHdr == true
-                ? $"HDR 源 · {item.Video.ColorPrimaries} / {item.Video.ColorTransfer} / {item.Video.ColorSpace} · 将保留色彩元数据"
-                : item.Video is null ? "" : "SDR 源 · 输出会使用 SDR 色彩标记";
-            OutputBox.Text = item.ActualOutput ?? item.OutputOverride ?? "";
-        }
-        finally
-        {
-            _updatingDetail = false;
-            if (OpenOutputFolderButton != null)
-                OpenOutputFolderButton.IsEnabled = ExistingVideoDirectory(OutputBox.Text) != null;
-        }
+        OpenVideoFolderButton.IsEnabled = File.Exists(item?.InputPath);
+        InfoText.Text = item?.Detail ?? "从队列中选择一项查看详情。";
+        HdrSourceText.Text = item?.Video is { } video
+            ? video.IsHdr
+                ? $"HDR 源 · {video.ColorPrimaries} / {video.ColorTransfer} / {video.ColorSpace} · 将保留色彩元数据"
+                : "SDR 源 · 输出会使用 SDR 色彩标记"
+            : "";
     }
 
     private void RemoveItem_Click(object? sender, RoutedEventArgs e)
@@ -483,12 +469,44 @@ public partial class WorkbenchView : UserControl
 
     private void ClearFinished_Click(object? sender, RoutedEventArgs e)
     {
-        var finished = _queue.Where(item => item.State is QueueItemState.Done or QueueItemState.Failed or QueueItemState.Cancelled or QueueItemState.Skipped).ToList();
+        var finished = _queue.Where(item => item.IsFinished).ToList();
         var selectedRemoved = QueueList.SelectedItem is QueueItem selected && finished.Contains(selected);
         foreach (var item in finished) _queue.Remove(item);
         if (selectedRemoved) QueueList.SelectedItem = null;
         if (finished.Count > 0) Log($"已清空 {finished.Count} 个已结束的队列项。");
         UpdateQueueSummary();
+    }
+
+    private void ResetFinished_Click(object? sender, RoutedEventArgs e)
+    {
+        if (CancelButton.IsEnabled) return;
+        var finished = _queue.Where(item => item.IsFinished).ToList();
+        if (finished.Count == 0) return;
+
+        foreach (var item in finished) item.Reset();
+        UpdateQueueSummary();
+        Progress.Value = 0;
+        QueueStatusText.Text = "";
+        PipelineStatus.Text = "管线就绪 · 等待重新处理";
+        StatusText.Text = $"已重置 {finished.Count} 项，点击「开始处理」重新转码。";
+        Log($"已将 {finished.Count} 个已结束的队列项重置为待处理。");
+    }
+
+    private void OpenLatestOutput_Click(object? sender, RoutedEventArgs e)
+    {
+        if ((sender as Button)?.DataContext is not QueueItem { LatestOutput: { } path }) return;
+        if (!File.Exists(path))
+        {
+            StatusText.Text = $"输出文件已移走或删除：{Path.GetFileName(path)}";
+            return;
+        }
+
+        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose(); }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
+        {
+            StatusText.Text = "无法打开输出文件：" + error.Message;
+            Log(StatusText.Text);
+        }
     }
 
     private async void Browse_Click(object? sender, RoutedEventArgs e)
@@ -508,16 +526,6 @@ public partial class WorkbenchView : UserControl
         AddFiles(files.Select(file => file.TryGetLocalPath()).Where(path => path is { Length: > 0 })!);
     }
 
-    private void OnOutputTextChanged(object? sender, TextChangedEventArgs e)
-    {
-        if (OpenOutputFolderButton != null)
-            OpenOutputFolderButton.IsEnabled = ExistingVideoDirectory(OutputBox.Text) != null;
-        if (_updatingDetail) return;
-        // 手动编辑输出路径 = 为选中项指定自定义输出；清空 = 恢复自动命名。运行中项的路径已定，不再生效。
-        if (QueueList.SelectedItem is QueueItem { State: QueueItemState.Waiting } item)
-            item.OutputOverride = string.IsNullOrWhiteSpace(OutputBox.Text) ? null : OutputBox.Text!.Trim().Trim('"');
-    }
-
     private static string? ExistingVideoDirectory(string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return null;
@@ -530,7 +538,6 @@ public partial class WorkbenchView : UserControl
     }
 
     private void OpenVideoFolder_Click(object? sender, RoutedEventArgs e) => OpenVideoDirectory((QueueList.SelectedItem as QueueItem)?.InputPath);
-    private void OpenOutputFolder_Click(object? sender, RoutedEventArgs e) => OpenVideoDirectory(OutputBox.Text);
 
     private void OpenVideoDirectory(string? path)
     {
@@ -557,30 +564,6 @@ public partial class WorkbenchView : UserControl
     private static extern int SHParseDisplayName(string name, nint bindContext, out nint item, uint attributesIn, out uint attributesOut);
     [DllImport("shell32.dll")]
     private static extern int SHOpenFolderAndSelectItems(nint item, uint count, nint children, uint flags);
-
-    private async void PickOutput_Click(object? sender, RoutedEventArgs e)
-    {
-        var selectedItem = QueueList.SelectedItem as QueueItem;
-        var suggestedExtension = selectedItem is { } candidate && candidate.IsImage ? ".png"
-            : ContainerExtension(CollectVideoOptions().Container);
-        if (TopLevel.GetTopLevel(this) is not { } top) return;
-        var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
-        {
-            Title = "选择输出文件",
-            ShowOverwritePrompt = false,
-            SuggestedFileName = selectedItem is { } item && File.Exists(item.InputPath)
-                ? Path.GetFileName(OutputFileNames.ForInput(item.InputPath, suggestedExtension))
-                : string.IsNullOrWhiteSpace(OutputBox.Text) ? "dlss5-output.mp4" : Path.GetFileName(OutputBox.Text),
-            FileTypeChoices =
-            [
-                new FilePickerFileType("MP4 视频") { Patterns = ["*.mp4"] },
-                new FilePickerFileType("MKV 视频") { Patterns = ["*.mkv"] },
-                new FilePickerFileType("PNG 图片") { Patterns = ["*.png"] },
-                new FilePickerFileType("JPEG 图片") { Patterns = ["*.jpg"] },
-            ],
-        });
-        if (file?.TryGetLocalPath() is { Length: > 0 } path) OutputBox.Text = OutputFileNames.Available(path);
-    }
 
     private DlssNrOptions CollectDlssOptions()
     {
@@ -647,7 +630,7 @@ public partial class WorkbenchView : UserControl
             : runtimeExists ? "NR 运行库 · 就绪" : "NR 运行库 · 缺失";
         RuntimeBadge.Tone = !nrEnabled ? "off" : runtimeExists ? "ready" : "missing";
         NrRuntimeHint.Text = runtimeExists
-            ? "「自动」优先用用户目录/根目录激活版；未放置时按本机 RTX 代际（20-50 系）匹配 nr\\ 下的版本。完整转码建议把适配版本放到激活位。"
+            ? "「自动」优先使用用户目录或根目录激活版，再按本机 RTX 代际匹配 nr\\ 下的版本。"
             : "所选 NR DLL 不存在。请放回文件后刷新，或选择其他版本。";
         ProcessingOrderHint.Text = !nrEnabled ? enabled ? "仅 RTX Video 超分 → 编码。NR、光流和历史累积已跳过。"
                 : "NR 与超分均已关闭：直接转码，可使用下方输出滤镜。"
@@ -683,7 +666,7 @@ public partial class WorkbenchView : UserControl
     {
         if (!_queue.Any(item => item.State == QueueItemState.Waiting))
         {
-            StatusText.Text = _queue.Count == 0 ? "队列为空，请先添加视频或图片。" : "没有待处理项（已结束的项不会重跑）。";
+            StatusText.Text = _queue.Count == 0 ? "队列为空，请先添加视频或图片。" : "没有待处理项。点击「重置已完成」可重新转码。";
             return;
         }
         var videoOptions = CollectVideoOptions();
@@ -749,20 +732,29 @@ public partial class WorkbenchView : UserControl
 
         _cancellationTokenSource = new CancellationTokenSource();
         var token = _cancellationTokenSource.Token;
+        var overwriteOutput = OverwriteOutputBox.IsChecked == true;
         StartButton.IsEnabled = false; CancelButton.IsEnabled = true; CompareButton.IsEnabled = false; Progress.Value = 0;
-        _pipelineTask = RunQueueAsync(options, orderLabel, generation, token);
+        OverwriteOutputBox.IsEnabled = false;
+        UpdateQueueSummary();
+        _pipelineTask = RunQueueAsync(options, orderLabel, overwriteOutput, generation, token);
         try { await _pipelineTask; }
         catch { /* 队列异常已在 RunQueueAsync 内按项消化 */ }
         finally
         {
             if (_session is { } current) current.IsProcessing = false;
-            if (generation == _runGeneration) { StartButton.IsEnabled = true; CancelButton.IsEnabled = false; }
+            if (generation == _runGeneration)
+            {
+                StartButton.IsEnabled = true;
+                CancelButton.IsEnabled = false;
+                OverwriteOutputBox.IsEnabled = true;
+                UpdateQueueSummary();
+            }
         }
     }
 
     /// <summary>批量队列主循环：顺序处理 Waiting 项（Core 的 PipelineGate 保证全局串行），
     /// 单项失败标记后继续下一项；取消则当前项中止、剩余标「已跳过」。运行中新入队项会被顺序捡到。</summary>
-    private async Task RunQueueAsync(TranscodeOptions batchOptions, string orderLabel, int generation, CancellationToken token)
+    private async Task RunQueueAsync(TranscodeOptions batchOptions, string orderLabel, bool overwriteOutput, int generation, CancellationToken token)
     {
         var extension = ContainerExtension(batchOptions.Video.Container);
         int done = 0, failed = 0, skipped = 0, index = 0;
@@ -773,15 +765,13 @@ public partial class WorkbenchView : UserControl
             index++;
 
             string output;
+            var itemExtension = item.IsImage ? ".png" : extension;
+            var previousOutput = item.LatestOutput;
+            var replaceOutput = overwriteOutput && File.Exists(previousOutput)
+                && string.Equals(Path.GetExtension(previousOutput), itemExtension, StringComparison.OrdinalIgnoreCase);
             try
             {
-                var itemExtension = item.IsImage ? ".png" : extension;
-                output = !string.IsNullOrWhiteSpace(item.OutputOverride)
-                    ? item.OutputOverride!.Trim().Trim('"')
-                    : OutputFileNames.ForInput(item.InputPath, itemExtension);
-                if (Path.GetExtension(output).Length == 0) output = Path.ChangeExtension(output, itemExtension);
-                output = OutputFileNames.Available(output);
-                Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+                output = replaceOutput ? previousOutput! : OutputFileNames.ForInput(item.InputPath, itemExtension);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
@@ -792,7 +782,7 @@ public partial class WorkbenchView : UserControl
                 continue;
             }
 
-            item.SetRunning(output);
+            item.SetRunning();
             _runningItem = item;
             _activeVideo = item.Video;
             ResetPreview();
@@ -804,19 +794,20 @@ public partial class WorkbenchView : UserControl
                 LivePreviewText.Text = "SYNC · 源帧与输出帧同步";
                 var remaining = _queue.Count(entry => entry.State == QueueItemState.Waiting);
                 QueueStatusText.Text = $"队列进行中 · 第 {index} 项 · 待处理 {remaining} · 成功 {done} · 失败 {failed}";
-                if (QueueList.SelectedItem == item) ShowItemDetail();
             }
             Log($"开始转码 ({index}): {item.FileName} → {Path.GetFileName(output)} · {batchOptions.VideoEncoder} · {orderLabel}");
             try
             {
                 var progress = new Progress<TranscodeProgress>(update => _latestProgress.Publish(update));
-                var result = await DlssVideoPipeline.RunAsync(item.InputPath, output, batchOptions with { PreviewSink = _previewBuffer }, progress, token);
+                var options = batchOptions with { PreviewSink = _previewBuffer };
+                var result = replaceOutput
+                    ? await ReplaceOutputAsync(item.InputPath, output, options, progress, token)
+                    : await DlssVideoPipeline.RunAsync(item.InputPath, output, options, progress, token);
                 _lastOutputPath = result.OutputPath;
                 item.SetDone(result, batchOptions.EnableInterpolation, batchOptions.InterpolationMultiplier);
                 done++;
                 if (generation == _runGeneration)
                 {
-                    if (QueueList.SelectedItem == item) ShowItemDetail();
                     Progress.Value = 100;
                     CompareButton.IsEnabled = File.Exists(result.OutputPath);
                     OutputText.Text = $"{result.OutputBytes / 1048576.0:0.0} MiB";
@@ -858,6 +849,37 @@ public partial class WorkbenchView : UserControl
                 : done + failed + skipped == 0 ? "管线就绪" : $"队列结束 · 成功 {done} / 失败 {failed} / 跳过 {skipped}";
         }
         Log($"队列结束: 成功 {done} · 失败 {failed} · 跳过 {skipped}");
+    }
+
+    private async Task<TranscodeResult> ReplaceOutputAsync(string input, string output, TranscodeOptions options,
+        IProgress<TranscodeProgress> progress, CancellationToken token)
+    {
+        // Write beside the destination so the completed file can replace it in one move.
+        var directory = Path.Combine(Path.GetDirectoryName(output)!, ".dlss5-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var stagedPath = Path.Combine(directory, "output" + Path.GetExtension(output));
+        var actualPath = stagedPath;
+        try
+        {
+            var result = await DlssVideoPipeline.RunAsync(input, stagedPath, options, progress, token);
+            actualPath = result.OutputPath;
+            token.ThrowIfCancellationRequested();
+            File.Move(actualPath, output, overwrite: true);
+            return result with { OutputPath = output };
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(actualPath);
+                if (actualPath != stagedPath) File.Delete(stagedPath);
+                Directory.Delete(directory);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                Log($"无法清理临时输出目录 {directory}：{error.Message}");
+            }
+        }
     }
 
     private void Cancel_Click(object? sender, RoutedEventArgs e) { _cancellationTokenSource?.Cancel(); StatusText.Text = "正在取消…"; }

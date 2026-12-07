@@ -32,14 +32,12 @@ internal sealed class QueueItem : INotifyPropertyChanged
     /// <summary>静态图输入：走单帧 NR 路径，输出 PNG/JPEG。</summary>
     public bool IsImage => StillImage.IsImageFile(InputPath);
 
-    /// <summary>详情卡手动指定的输出路径；空 = 自动按「原名_dlss5.ext」命名。</summary>
-    public string? OutputOverride { get; set; }
-
-    /// <summary>实际输出路径：该项开始转码时经 OutputFileNames.Available 防冲突后确定。</summary>
-    public string? ActualOutput { get; private set; }
+    public string? LatestOutput { get; private set; }
+    public bool HasLatestOutput => LatestOutput is not null;
 
     public VideoInfo? Video { get; private set; }
     public QueueItemState State { get; private set; } = QueueItemState.Waiting;
+    public bool IsFinished => State is QueueItemState.Done or QueueItemState.Failed or QueueItemState.Cancelled or QueueItemState.Skipped;
     public string StatusText { get; private set; } = "等待中";
 
     /// <summary>探测规格一行摘要，详情卡的 InfoText 直接显示。</summary>
@@ -85,12 +83,9 @@ internal sealed class QueueItem : INotifyPropertyChanged
         Raise(nameof(Detail));
     }
 
-    public void SetRunning(string output)
-    {
-        ActualOutput = output;
-        SetState(QueueItemState.Running, "处理中…");
-        Raise(nameof(ActualOutput));
-    }
+    public void SetRunning() => SetState(QueueItemState.Running, "处理中…");
+
+    public void Reset() => SetState(QueueItemState.Waiting, "等待中");
 
     public void SetProgress(long framesDone, long totalFrames, double fps)
     {
@@ -100,6 +95,8 @@ internal sealed class QueueItem : INotifyPropertyChanged
 
     public void SetDone(TranscodeResult result, bool interpolated, int multiplier)
     {
+        LatestOutput = result.OutputPath;
+        Raise(nameof(LatestOutput), nameof(HasLatestOutput));
         if (IsImage)
         {
             SetState(QueueItemState.Done,

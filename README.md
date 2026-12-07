@@ -58,7 +58,7 @@ DLSS NR、RTX Video VSR 与 NVIDIA 光流补帧都要求 **NVIDIA RTX 显卡**�
 - 🎞️ **编码与容器**：默认 `hevc_nvenc`，支持 `h264_nvenc` / `av1_nvenc` 等 NVENC 编码，软件 `libx264` / `libx265` / `libsvtav1` / `libvpx-vp9`，以及 AMD AMF / Intel QSV 后端；音频可复制或重编码，支持码率、增益、双遍编码与软件编码回退
 - 🧩 **NVDEC 硬件解码**：自动（优先 NVDEC）、强制 NVDEC、CPU 软件解码三档，GUI、CLI 与批处理入口共用同一实现。默认自动；CLI 用 `--decoder auto|nvdec|cpu`，`--decode-device 0` 指定 CUDA 设备。实际收到 CUDA 硬件表面的首帧后日志才报告 NVDEC 已确认；主机路径在回读成功后确认。自动模式在首帧初始化失败时重新从头软件解码，已经交付帧后遇到错误则停止，不混用两种后端的时序历史
 - 🌈 **HDR 全链路**：HDR 源用 zscale 解码为 RGBA16F，NR 与历史累积保留浮点像素，VSR 使用 10-bit RGB 纹理并输出 RGBA16F，最后转回 10-bit RGBA 交给编码器；PQ / HLG / AV1 HDR 均已实测
-- 🔒 **输出保护**：输入 / 输出路径只用于当前会话，不写入设置；更换输入自动重新生成输出名，同名文件或目录追加 `_1`、`_2` 后缀。Core 在编码前原子预留文件名并保持所有权，并发任务使用相同目标也不会覆盖已有内容
+- 🔒 **输出保护**：工作台将产物保存到源文件同目录，默认遇到同名文件或目录时追加 `_1`、`_2` 后缀。重跑时可勾选「覆盖上次输出」，转码成功后才替换该队列项上次生成的同格式文件
 - 🖥️ **实时对照预览**：源帧与处理结果同步显示，进度、速度、帧数与日志实时更新；完成状态同时显示补帧后的帧数，预览不播放生成帧
 
 NVDEC 部分参考 `little-fancy-tool-ava` 的混合处理方式，保留 NR / VSR 的兼容帧接口与 HDR 色彩转换。兼容路径仍有硬件帧回读、CPU 色彩转换和上传；SDR RIFE 组合可通过共享显存连接 NVDEC、NR、RTX Video 与 NVENC。**RTX 5070 Ti / 617.14 已实测 4K/8K 的 SDR、PQ、HLG 及 AV1 HDR，NVDEC 与软件解码的 RGBA 像素一致**；独立开关组合、取消重启、软件双遍与发布包中的 NVDEC → NR → RTX Video 4K→8K → PQ 补帧也已验证。实现边界、短片验证矩阵与解码阶段 CPU 耗时对比见 [NVDEC 接入记录](docs/NVDEC_DECODING.md)。
@@ -102,22 +102,21 @@ SDR 源选择「强制 HDR10 / PQ」后使用 NVIDIA 驱动 RTX Video HDR 做真
 
 ### 🗃️ DLSS NR 运行库与模型预设
 
-界面的「NR 版本」从 `runtime\`、设置页指定的运行库目录与 `mods\` 递归发现 `nvngx_dlssnr*.dll`（用户目录条目带 `custom/` 前缀），显示 DLL 的 PE 数值版本与目录标签，**没有版本白名单**；明确选择按相对路径作为 ID 保存，刷新、重启、移动整个发布目录都不会因排序变化选错。保存的 ID 不在扫描结果里时显示「已缺失 · <旧 ID>」并保持选中，不静默替换；带着它点开始会提示重新选择并拒绝启动任务。
+界面的「NR 版本」从 `runtime\`、设置页指定的运行库目录与 `mods\` 递归发现 `nvngx_dlssnr*.dll`（用户目录条目带 `custom/` 前缀），显示 DLL 的 PE 数值版本与目录标签，**没有版本白名单**；明确选择按相对路径作为 ID 保存。旧的内置激活版 `runtime/nvngx_dlssnr.dll` 缺失时，如果能自动找到可用运行库，就切回「自动」。其他已保存的 ID 缺失时显示「已缺失 · <旧 ID>」，需重新选择才能开始转码。
 
-「NR 模型预设（Preset）」是同一个 DLL 内部的模型提示，不是另一个文件：值只有 `0 自动 / 1 A 旧模型 / 2 B 轻量模型`，经 `dlssnr_set_options`、`dlssnr_init`、`dlssnr_create_feature` 传给宿主。默认 **A**，旧配置的 auto 在升级时一次性迁移为 A；310.9.16 的 auto 选择 B，A 保留 310.8 的模型效果，310.8 只有旧模型，选 B 也不会新增模型。改动 preset 会触发 NR 会话重建，因此「下次开始队列时生效」，运行中无法热切换；CLI 与应用 `--autorun` 用 `--nr-preset auto|a|b`。
+「NR 模型预设（Preset）」选择同一个 DLL 内的模型。`0 自动 / 1 A 旧模型 / 2 B 轻量模型` 经 `dlssnr_set_options`、`dlssnr_init`、`dlssnr_create_feature` 传给宿主。310.9.16 的 A 保留 310.8 的旧模型效果，自动档使用 B。默认 **A**，旧配置的 auto 在升级时一次性迁移为 A。改动 preset 会触发 NR 会话重建，下次开始队列时生效。CLI 与应用 `--autorun` 用 `--nr-preset auto|a|b`。
 
 「自动」解析链（命中即停）：`DLSS5_NR_RUNTIME_DLL` → `mods` 覆盖 → **设置页指定的运行库目录**（激活版 → 代际匹配 → 最低版本）→ `DLSS5_GPU_SERIES` 指定目录 → **根目录激活版 `runtime\nvngx_dlssnr.dll`** → 按显卡代际匹配 `nr\` 变体（仅当根目录未放置）→ `nr\` 全场最低版本。未指定自定义目录时行为与历史版本一致。代际匹配按显存最大的 NVIDIA 适配器识别 RTX 20/30/40/50（依 PCI 设备号段），只挑目录名声明支持该代际的变体，**版本低者优先**，版本未知排最后；关闭 NR 时不解析或加载所选 DLL。需要并存多个版本时可用 `runtime\30`、`runtime\40`、`runtime\50` 布局并设置 `DLSS5_GPU_SERIES`。
 
 **全部版本均可完整转码**：曾存在的驱动层死锁（同一调用线程先 EvaluateFeature 再做 NGX teardown 时挂起）已在宿主 `dlssnr_host_v2.dll` 修复——teardown 移到工作线程并带 3 秒看门狗；极少数看门狗放弃清理时，同进程后续 NR 会话会明确报错（重启应用即可），不影响已完成的输出，`nr\` 深层路径也不再受此限制。
 
-**当前布局（2026-11-14 精简）**：本机实测 RTX 50 可运行面向 RTX 20/30 的社区补丁版，因此不再保留 NVIDIA 原版及 RTX 50 专用 DLL，`runtime` 只留两个社区版：
+当前 `runtime` 仅随附 310.9.16 社区版。移除 310.8 系列 DLL 后，默认仍使用 A 预设。
 
 | 位置 | 版本与来源 | 字节数 | SHA-256 |
 | :--- | :--- | ---: | :--- |
-| 根目录激活版 `runtime\nvngx_dlssnr.dll` | 310.8.2.0（版本串 `310.8.SF.0`），SF-v2 FP16 兼容社区版，原标注 RTX 20/30 | 165,830,144 | `6EB209E764F39872625DEBD6ABAF45E2BB6322F6F270F781F70C059AE30B3927` |
 | `runtime\nr\Community-Patched-310.9.16-RTX20-RTX30-RTX40-Series\nvngx_dlssnr.dll` | 310.9.16.0 社区补丁版，原标注 RTX 20/30/40 | 276,162,560 | `A8A237A967469C455A84654932B513AB656FBAA1E0C44504B1E1BF0890F902B8` |
 
-`runtime\NR_OPTIONS_README.txt` 是 310.8 选项包的原始说明，仅作来源留存，描述的三个目录已不再对应当前布局。被移除的 310.9.16 RTX 50 专用原版仍可从 `H:\download\DLSSNR-DLL-Options.zip` 重新解压；310.8.0.0 NVIDIA 原版与 310.8.0 社区 RTX 40/50 版的本地备份（含 `download\50.zip`）已一并删除，如需只能重新下载。`dist/`、`.qa/`、`artifacts/`、`src/**/bin`、`packaging/` 等历史构建产物中的旧版 DLL 副本也已按哈希清理，这些旧包不再自带可用的根目录激活位 DLL，需要时重新执行发布脚本。旧验证文档中的 `NVIDIA-Original-310.9.16-RTX50-Series-Only/...` 路径已失效，其中测量数值仅对当时的 DLL 有效，复现时请替换为上表的社区版，输出与性能可能不同。
+`runtime\NR_OPTIONS_README.txt` 保留了原选项包的来源说明。历史验证文档中的根目录 DLL 和 `NVIDIA-Original-310.9.16-RTX50-Series-Only/...` 路径现已移除，测量数值对应当时的 DLL。
 
 ### ⌨️ 命令行（CLI）
 
@@ -154,7 +153,9 @@ dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 output-hdr.mp4 --
 
 迁移按文件粒度处理：内容相同的文件只保留一份；同名但内容不同的文件不会被覆盖，而是另存为 `nvngx_dlssnr (2).dll` 之类的副本；只读目录下复制成功但源文件删不掉时保留源文件并在结果里说明。迁移会改变版本 ID 前缀（`runtime/` ↔ `custom/`），已保存的选择自动重映射；新目录中的 DLL 随即出现在工作台的「NR 版本」列表里。
 
-窗口和 EXE 图标已统一为适合小尺寸的双色扁平图标，矢量源与生成工具见 `src/Dlss5Demo.App/Assets/dlss5-video-enc.svg` 与 `tools\generate-icon.py`（MSIX 资产由 `tools\generate-msix-assets.py` 生成，需要 Pillow）。选片旁的「打开目录」在资源管理器中定位源视频，输出路径旁的目录按钮定位输出文件，尚未生成时打开输出目录。
+队列工具栏的「打开目录」在资源管理器中定位选中的源文件。每项的「打开输出」用系统默认应用打开最近一次成功生成的文件。「重置已完成」把已结束的项恢复为待处理，保留已有输出。
+
+窗口和 EXE 图标已统一为适合小尺寸的双色扁平图标，矢量源与生成工具见 `src/Dlss5Demo.App/Assets/dlss5-video-enc.svg` 与 `tools\generate-icon.py`（MSIX 资产由 `tools\generate-msix-assets.py` 生成，需要 Pillow）。
 
 用户自行添加 NR 版本：把 DLL 放入 `runtime\nr\任意版本名称\nvngx_dlssnr.dll` 并点击「刷新」，支持多层嵌套与 `nvngx_dlssnr_自定义名称.dll`；用文件夹名标注适用显卡和来源，版本号相同的原版 / 社区版可区分。**目录名包含 `RTX20/RTX30/RTX40/RTX50` 标记的版本才能被「自动」档按代际选中**（如 `Community-Patched-310.9.16-RTX20-RTX30-RTX40-Series`）；用导入脚本保留压缩包原始目录名（如 `SF-v2`）时请重命名补上代际标记。发布脚本自动携带 `runtime` 中发现的全部 NR DLL。
 
@@ -287,7 +288,7 @@ VS 内打包：打开 `Dlss5VideoEnc.sln`，活动配置选 `Release|x64`（或 
   ```
 
   精简运行库后，MSIX 应用私有 `settings.json` 保存的 `NrRuntimeId` 也可能指向已不存在的子目录，界面显示「已缺失 · …」，在「NR 版本」下拉重新选择「自动」或 `runtime（内置激活版）` 即可
-- **`0x800700C1` 签名失败**：VS 报「未能对 … 签名」且输出含 `Done Adding Additional Store` 时，`SignedCode::Sign returned error: 0x800700C1`（`ERROR_BAD_EXE_FORMAT`）不是证书问题，而是 AppxSip 发现包内某个 PE 的 Authenticode 证书目录损坏，常见于裁剪过的第三方 DLL。用 `APPXSIP_LOG=1` 再跑 `signtool sign /fd SHA256 /sha1 <指纹> <包>.msix`，输出中 `File has malformed certificate: ...` 即问题文件。本项目命中的是 310.8.2.0 社区 SF-v2 DLL（精简后位于 `runtime\nvngx_dlssnr.dll`）：Security Directory 指向文件末尾之外。`tools\package.ps1` 现在会在舞台完成后自动修复，用 `-SkipStage` 复用旧负载时需重新跑一次 `package.ps1`
+- **`0x800700C1` 签名失败**：用 `APPXSIP_LOG=1` 运行 `signtool sign /fd SHA256 /sha1 <thumbprint> <package>.msix`，输出中的 `File has malformed certificate: ...` 会指出 Authenticode 证书目录损坏的 PE 文件。项目此前在已移除的 310.8.2.0 社区 SF-v2 DLL 上遇到过这个问题，其 Security Directory 指向文件末尾之外。`tools\package.ps1` 会自动修复此类负载副本，复用旧负载时需重新生成
 - **PowerShell 舞台「已退出，代码为 1」**：WinPS 5.1 会把无 BOM 的 UTF-8 脚本按 GBK 解码，产生语法错误且一行都不执行。若 `artifacts\msix\payload` 没有变化，先检查 `tools\package.ps1` 与 `tools\package-msix.ps1` 是否为 UTF-8 with BOM
 - **包体异常翻倍 / `%3B` 乱码路径**：早期从 `WapProjPackageFile` 推导入口前缀时把多个 item transform 结果用 `;` 连接后传给 `GetDirectoryName`，导致每个文件被打包两份（536 条目 / 1.95 GB）。现在只取第一个 `.exe` 项并对含分号前缀直接报错；若仍出现，清理 WAP 工程 `bin\`、`obj\`、`AppPackages\` 后重新生成
 - **诊断手法**：MSIX 签名失败先用 `APPXSIP_LOG=1` 再跑一次 signtool；`0x800700C1` → 包内 PE 证书目录损坏；`0x8007000B` → Publisher 与证书 Subject 不匹配

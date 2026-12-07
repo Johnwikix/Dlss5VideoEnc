@@ -1,6 +1,6 @@
 # NR 310.8.0 与 310.9.16 实测
 
-> 注：文中 `runtime/nvngx_dlssnr.dll` 当时指 NVIDIA 原版 310.8.0.0，`runtime/nr/NVIDIA-Original-310.9.16-RTX50-Series-Only/nvngx_dlssnr.dll` 已于 2026-11-14 移除；两处路径现在分别对应 310.8.2.0 社区版与已失效路径。表内数值仅对当时的 DLL 有效；复现请改用 `runtime/nr/Community-Patched-310.9.16-RTX20-RTX30-RTX40-Series/nvngx_dlssnr.dll` 等现存社区版，结果可能不同。
+> 注：文中 `runtime/nvngx_dlssnr.dll` 当时指 NVIDIA 原版 310.8.0.0，另一个路径指 RTX 50 专用 310.9.16 原版。两处历史路径均已移除。表内数值对应当时的 DLL，精确复现需要相同版本与哈希。
 
 ## 环境与口径
 
