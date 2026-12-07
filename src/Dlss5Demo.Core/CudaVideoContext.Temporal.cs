@@ -115,6 +115,15 @@ internal sealed unsafe partial class CudaVideoContext
         Buffer.MemoryCopy((void*)staging, destination, bytes, bytes);
     }
 
+    internal void CopyDeviceRows(nint source, int sourcePitch, nint destination, int destinationPitch, int rowBytes, int height)
+    {
+        using var scope = Enter();
+        var copy = new MemoryCopy2D { SourceType = 2, SourceDevice = (ulong)source, SourcePitch = (nuint)sourcePitch,
+            DestinationType = 2, DestinationDevice = (ulong)destination, DestinationPitch = (nuint)destinationPitch,
+            Width = (nuint)rowBytes, Height = (nuint)height };
+        Check(cuMemcpy2DAsync(&copy, _stream));
+    }
+
     internal void FinishTemporal() { using var scope = Enter(); Check(cuStreamSynchronize(_stream)); }
 
     internal void WriteDevice(nint destination, ReadOnlySpan<byte> source)

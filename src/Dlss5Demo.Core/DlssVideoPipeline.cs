@@ -460,7 +460,10 @@ public static partial class DlssVideoPipeline
         ITranscodePreviewSink? preview, int previewFramesPerSecond, double sourceFps, bool useAsyncNrQueue, Action abort,
         CancellationToken cancellationToken)
     {
-        using var gpuNr = host != null ? GpuNrProcessor.TryCreate(host, plan.NrWidth, plan.NrHeight, plan.Hdr, sourceFps) : null;
+        var gpuFrameCapacity = plan.Hdr && useAsyncNrQueue
+            ? vsr?.FrameCapacity ?? FrameSlotCount(plan, motion: false, history: false) : 0;
+        using var gpuNr = host != null
+            ? GpuNrProcessor.TryCreate(host, plan.NrWidth, plan.NrHeight, plan.Hdr, sourceFps, gpuFrameCapacity) : null;
         using var flow = gpuNr == null && host?.MotionGuidance == true
             ? NvidiaOpticalFlow.TryCreate(plan.NrWidth, plan.NrHeight, plan.Hdr, host.FineMotion ? 1 : 4) : null;
         if (gpuNr == null) host?.ConfigureMotionGuidance(flow != null);
@@ -547,6 +550,12 @@ public static partial class DlssVideoPipeline
                 gpuNr!.Process(frame.Input, frame.Output);
                 metrics.Record(4, started);
             }
+            void RenderPreparedDevice(VideoFrameSlot frame, long index)
+            {
+                var started = metrics.Start();
+                gpuNr!.ProcessPrepared(frame.Slot, frame.Reset, frame.Output);
+                metrics.Record(4, started);
+            }
             void QueuedNeuralRendering(IEnumerable<BoundedFramePipeline.Frame<VideoFrameSlot>> input,
                 Action<BoundedFramePipeline.Frame<VideoFrameSlot>> emit, CancellationToken token)
             {
@@ -609,7 +618,13 @@ public static partial class DlssVideoPipeline
             if (vsr != null && !plan.NrFirst) stages.Add(BoundedFramePipeline.PerFrame<VideoFrameSlot>(SuperResolution));
             if (host != null)
             {
-                if (gpuNr != null) stages.Add(BoundedFramePipeline.PerFrame<VideoFrameSlot>(DeviceNeuralRendering));
+                if (gpuNr is { PreparesAhead: true })
+                {
+                    stages.Add(BoundedFramePipeline.PerFrame<VideoFrameSlot>((frame, index) =>
+                        frame.Reset = gpuNr.PrepareAhead(frame.Slot, frame.Input, index == 0)));
+                    stages.Add(BoundedFramePipeline.PerFrame<VideoFrameSlot>(RenderPreparedDevice));
+                }
+                else if (gpuNr != null) stages.Add(BoundedFramePipeline.PerFrame<VideoFrameSlot>(DeviceNeuralRendering));
                 else
                 {
                     stages.Add(BoundedFramePipeline.PerFrame<VideoFrameSlot>(Prepare));

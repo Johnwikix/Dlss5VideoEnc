@@ -3,9 +3,9 @@ using System.Runtime.Intrinsics.X86;
 namespace Dlss5Demo.Core;
 
 /// <summary>
-/// One stage owns NVOFA, CUDA histories and the NR host. CUDA and D3D12 exchange
-/// shared device buffers; only the reset flag and final host-path frame return
-/// to the CPU. All GPU work completes before a borrowed frame slot is released.
+/// NVOFA and input history are ordered independently from NR and correction
+/// history. The HDR host path can hand prepared device buffers to a second
+/// stage. Each frame keeps its buffers until the ordered pipeline releases it.
 /// </summary>
 internal sealed unsafe class GpuNrProcessor : IDisposable
 {
@@ -20,19 +20,27 @@ internal sealed unsafe class GpuNrProcessor : IDisposable
     private CudaVideoContext _cuda = null!;
     private NvidiaOpticalFlow _flow = null!;
     private CudaVideoContext.SharedBuffer[,] _shared = null!;
-    private nint _motion, _rejected, _errors, _reset, _previousInput, _currentInput, _previousResidual, _nextResidual;
+    private InputPreparation? _preparation;
+    private MotionBuffers _serialMotion;
+    private nint _reset, _previousInput, _currentInput, _previousResidual, _nextResidual;
     private nint _staging, _resetHost;
     private bool _nativeCreated, _disposed;
     private long _frames;
-    private readonly PipelineStageMetrics _metrics = new("GPU NR", "input", "nvofa", "prepare", "nr", "history_output");
+    private readonly PipelineStageMetrics _metrics = new("GPU NR", "input", "nvofa", "prepare", "nr", "history_output", "guidance");
 
-    internal static GpuNrProcessor? TryCreate(DlssNrHost host, int width, int height, bool hdr, double fps)
+    private readonly record struct MotionBuffers(nint Vectors, nint Rejected, nint Errors);
+    private readonly record struct PreparedInput(nint Color, MotionBuffers Motion);
+    private sealed record InputPreparation(CudaVideoContext Cuda, PreparedInput[] Inputs, nint Staging, nint Reset);
+
+    internal bool PreparesAhead => _preparation != null;
+
+    internal static GpuNrProcessor? TryCreate(DlssNrHost host, int width, int height, bool hdr, double fps, int frameCapacity = 0)
     {
         if (!host.MotionGuidance || !host.UseGpuTemporalProcessing) return null;
         var processor = new GpuNrProcessor(host, width, height, hdr, fps);
         try
         {
-            processor.Initialize();
+            processor.Initialize(frameCapacity);
             PipelineLog.Info($"光流/历史显存管线（{(hdr ? "RGBA16F" : "RGBA8")}）：CUDA 灰度 → NVOFA → CUDA 运动验证 → 共享显存 NR → CUDA 历史累积。");
             return processor;
         }
@@ -61,7 +69,7 @@ internal sealed unsafe class GpuNrProcessor : IDisposable
     private T Own<T>(T value) where T : IDisposable { _owned.Add(value); return value; }
     private nint Device(long bytes) => Own(new CudaVideoContext.DeviceAllocation(_cuda, checked((nuint)bytes))).Data;
 
-    private void Initialize()
+    private void Initialize(int frameCapacity)
     {
         _cuda = Own(new CudaVideoContext(0)); _cuda.InitializeTemporal();
         _host.ConfigureMotionGuidance(true);
@@ -78,27 +86,115 @@ internal sealed unsafe class GpuNrProcessor : IDisposable
         _flow = Own(NvidiaOpticalFlow.TryCreate(_width, _height, _hdr, _host.FineMotion ? 1 : 4, deviceOnly: true)
             ?? throw new InvalidOperationException("NVOFA 设备路径不可用。"));
         long pixels = checked((long)_width * _height);
-        _motion = Device(pixels * 8); _rejected = Device(pixels); _reset = Device(4);
+        _reset = Device(4);
         _resetHost = Own(new CudaVideoContext.PinnedAllocation(_cuda, 4)).Data;
         if (_history)
         {
-            _errors = Device(pixels * 4);
             _previousInput = Device(pixels * 16); _currentInput = Device(pixels * 16);
             _previousResidual = Device(pixels * 16); _nextResidual = Device(pixels * 16);
         }
+        if (_hdr && _history && _flow.GridSize == 1 && frameCapacity >= 3)
+            TryEnablePreparation(frameCapacity, pixels);
+        if (!PreparesAhead)
+            _serialMotion = new(Device(pixels * 8), Device(pixels), _history ? Device(pixels * 4) : 0);
+    }
+
+    private void TryEnablePreparation(int capacity, long pixels)
+    {
+        var resources = new List<IDisposable>();
+        try
+        {
+            // The primary context is shared with NR. Each stage uses its own stream.
+            var cuda = new CudaVideoContext(_cuda.DeviceId);
+            resources.Add(cuda);
+            cuda.InitializeTemporal();
+            nint Allocate(long bytes)
+            {
+                var buffer = new CudaVideoContext.DeviceAllocation(cuda, checked((nuint)bytes));
+                resources.Add(buffer);
+                return buffer.Data;
+            }
+            long colorBytes = checked((long)_rowBytes * _height);
+            var staging = new CudaVideoContext.PinnedAllocation(cuda, checked((nuint)colorBytes));
+            resources.Add(staging);
+            nint reset = Allocate(4);
+            var inputs = new PreparedInput[capacity];
+            // Each CPU frame slot owns the corresponding color, motion and
+            // validation data until NR finishes with it. One allocation covers
+            // all its device planes and keeps the float planes aligned.
+            for (var slot = 0; slot < inputs.Length; slot++)
+            {
+                var color = Allocate(colorBytes + pixels * 13);
+                var vectors = color + (nint)colorBytes;
+                var errors = vectors + (nint)(pixels * 8);
+                var rejected = errors + (nint)(pixels * 4);
+                inputs[slot] = new(color, new(vectors, rejected, errors));
+            }
+            var preparation = new InputPreparation(cuda, inputs, staging.Data, reset);
+            _owned.AddRange(resources);
+            _preparation = preparation;
+        }
+        catch (InvalidOperationException error)
+        {
+            PipelineLog.Info($"HDR 光流和 NR 沿用串行显存路径：{error.Message}");
+        }
+        finally
+        {
+            if (_preparation == null && ReleaseResources(resources, null) is { } error)
+                throw new InvalidOperationException("HDR 光流准备资源清理失败。", error);
+        }
+        if (PreparesAhead)
+            PipelineLog.Info($"HDR 光流与 NR 重叠执行：{capacity} 个有界帧槽，光流和 NR 分别按序处理。");
+    }
+
+    internal bool PrepareAhead(int frameSlot, byte* input, bool first)
+    {
+        var preparation = _preparation!;
+        var prepared = preparation.Inputs[frameSlot];
+        long stamp = _metrics.Start();
+        preparation.Cuda.UploadRgbaRows(input, preparation.Staging, prepared.Color, _rowBytes, _rowBytes, _height);
+        _metrics.Record(0, stamp);
+        // The history reset readback joins the preparation stream before the
+        // FIFO hands these buffers to the NR stream.
+        return PrepareMotion(preparation.Cuda, prepared.Color, _rowBytes, prepared.Motion, preparation.Reset, first);
+    }
+
+    internal void ProcessPrepared(int frameSlot, bool reset, byte* output)
+    {
+        int slot = NextSlot();
+        var prepared = _preparation!.Inputs[frameSlot];
+        var color = _shared[slot, 0];
+        _cuda.CopyDeviceRows(prepared.Color, _rowBytes, color.Data, color.Pitch, _rowBytes, _height);
+        _cuda.SetDeviceFlag(_reset, reset ? 1u : 0u);
+        var stamp = RenderPrepared(slot, prepared.Motion, reset);
+        DownloadResult(slot, output, stamp);
     }
 
     internal void Process(byte* input, byte* output)
     {
         int slot = NextSlot();
-        if (_staging == 0) _staging = Own(new CudaVideoContext.PinnedAllocation(_cuda, checked((nuint)_rowBytes * (nuint)_height))).Data;
-        var color = _shared[slot, 0]; var result = _shared[slot, 2];
+        var color = _shared[slot, 0];
+        EnsureStaging();
         long stamp = _metrics.Start();
         _cuda.UploadRgbaRows(input, _staging, color.Data, color.Pitch, _rowBytes, _height);
         _metrics.Record(0, stamp);
         stamp = ProcessShared(slot);
+        DownloadResult(slot, output, stamp);
+        _frames++;
+    }
+
+    private void EnsureStaging()
+    {
+        if (_staging == 0)
+            _staging = Own(new CudaVideoContext.PinnedAllocation(_cuda, checked((nuint)_rowBytes * (nuint)_height))).Data;
+    }
+
+    private void DownloadResult(int slot, byte* output, long stamp)
+    {
+        EnsureStaging();
+        var result = _shared[slot, 2];
         _cuda.DownloadRgbaRows(result.Data, result.Pitch, _staging, output, _rowBytes, _height);
-        _metrics.Record(4, stamp); _frames++;
+        _metrics.Record(4, stamp);
     }
 
     internal void ProcessDevice(CudaVideoFrame input, CudaVideoFrame output)
@@ -125,28 +221,42 @@ internal sealed unsafe class GpuNrProcessor : IDisposable
 
     private long ProcessShared(int slot)
     {
-        var color = _shared[slot, 0]; var halfMotion = _shared[slot, 1]; var result = _shared[slot, 2];
+        var color = _shared[slot, 0];
+        bool reset = PrepareMotion(_cuda, color.Data, color.Pitch, _serialMotion, _reset, _frames == 0);
+        return RenderPrepared(slot, _serialMotion, reset);
+    }
+
+    private bool PrepareMotion(CudaVideoContext cuda, nint color, int pitch, MotionBuffers motion, nint resetFlag, bool first)
+    {
         long stamp = _metrics.Start();
-        var flow = _flow.CalculateDevice(_cuda, color.Data, color.Pitch, _frames == 0);
+        var flow = _flow.CalculateDevice(cuda, color, pitch, first);
         _metrics.Record(1, stamp); stamp = _metrics.Start();
-        _cuda.TemporalExpand(flow, _motion, _rejected, _width, _height);
+        cuda.TemporalExpand(flow, motion.Vectors, motion.Rejected, _width, _height);
         bool reset;
         if (_history)
         {
-            reset = _cuda.TemporalPrepare(color.Data, color.Pitch, _previousInput, _currentInput, _motion, _errors,
-                _reset, _resetHost, _width, _height, _frames != 0, _fused, _hdr);
+            reset = cuda.TemporalPrepare(color, pitch, _previousInput, _currentInput, motion.Vectors, motion.Errors,
+                resetFlag, _resetHost, _width, _height, !first, _fused, _hdr);
             (_previousInput, _currentInput) = (_currentInput, _previousInput);
         }
-        else { reset = _frames == 0; _cuda.SetDeviceFlag(_reset, reset ? 1u : 0u); }
+        else { reset = first; cuda.SetDeviceFlag(resetFlag, reset ? 1u : 0u); }
         if (reset) _flow.ResetHistory();
-        _cuda.TemporalReliability(_motion, _rejected, _errors, halfMotion.Data, halfMotion.Pitch, _reset, _width, _height, _history);
-        _metrics.Record(2, stamp); stamp = _metrics.Start();
+        _metrics.Record(2, stamp);
+        return reset;
+    }
+
+    private long RenderPrepared(int slot, MotionBuffers motion, bool reset)
+    {
+        var color = _shared[slot, 0]; var halfMotion = _shared[slot, 1]; var result = _shared[slot, 2];
+        long stamp = _metrics.Start();
+        _cuda.TemporalReliability(motion.Vectors, motion.Rejected, motion.Errors, halfMotion.Data, halfMotion.Pitch, _reset, _width, _height, _history);
+        _metrics.Record(5, stamp); stamp = _metrics.Start();
         if (!_host.ProcessDeviceFrame(slot, reset)) throw new InvalidOperationException("NR 显存帧处理失败。");
         _metrics.Record(3, stamp); stamp = _metrics.Start();
         if (_history)
         {
             _cuda.TemporalAccumulate(color.Data, color.Pitch, result.Data, result.Pitch, _previousResidual, _nextResidual,
-                _motion, _errors, _reset, _width, _height, _weight, _fused, _hdr);
+                motion.Vectors, motion.Errors, _reset, _width, _height, _weight, _fused, _hdr);
             (_previousResidual, _nextResidual) = (_nextResidual, _previousResidual);
         }
         return stamp;
@@ -159,14 +269,22 @@ internal sealed unsafe class GpuNrProcessor : IDisposable
         if (_disposed) return;
         _disposed = true;
         Exception? failure = null;
+        if (_preparation != null)
+            try { _preparation.Cuda.FinishTemporal(); } catch (Exception error) { failure = error; }
         if (_cuda != null)
-            try { _cuda.FinishTemporal(); } catch (Exception error) { failure = error; }
+            try { _cuda.FinishTemporal(); } catch (Exception error) { failure ??= error; }
         // Unmap CUDA imports before closing their D3D12 exporters. Continue
         // releasing other owners even if a device failure affects one of them.
-        for (int i = _owned.Count - 1; i >= 0; i--)
-            try { _owned[i].Dispose(); } catch (Exception error) { failure ??= error; }
+        failure = ReleaseResources(_owned, failure);
         if (_nativeCreated)
             try { DlssNrHost.dlssnr_gpu_frames_close(); } catch (Exception error) { failure ??= error; }
         if (failure != null) throw new InvalidOperationException("GPU NR 清理失败。", failure);
+    }
+
+    private static Exception? ReleaseResources(List<IDisposable> resources, Exception? failure)
+    {
+        for (var i = resources.Count - 1; i >= 0; i--)
+            try { resources[i].Dispose(); } catch (Exception error) { failure ??= error; }
+        return failure;
     }
 }
