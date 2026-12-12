@@ -5,6 +5,8 @@
 #include <dxgi1_6.h>
 #include <DirectXPackedVector.h>
 #include <d3dcompiler.h>
+#include <compressapi.h>
+#pragma comment(lib, "cabinet.lib")
 #include <cmath>
 #pragma comment(lib, "d3dcompiler.lib")
 
@@ -12,6 +14,7 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <share.h>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -137,6 +140,7 @@ struct Slot
     ID3D12CommandAllocator *allocator = nullptr;
     ID3D12GraphicsCommandList *list = nullptr;
     ID3D12Resource *color = nullptr;
+    ID3D12Resource *scratch = nullptr;
     ID3D12Resource *output = nullptr;
     ID3D12Resource *motion = nullptr;
     ID3D12Resource *depth = nullptr;
@@ -186,8 +190,17 @@ PFN_InitExt g_init_ext = nullptr;
 PFN_CreateFeature g_create_feature = nullptr;
 PFN_EvaluateFeature g_evaluate_feature = nullptr;
 PFN_ReleaseFeature g_release_feature = nullptr;
-NVSDK_NGX_Parameter *g_params = nullptr;
-NVSDK_NGX_Handle *g_feature = nullptr;
+struct NrPass
+{
+    NVSDK_NGX_Parameter *params = nullptr;
+    NVSDK_NGX_Handle *feature = nullptr;
+};
+NrPass g_passes[2];
+Options g_second;
+float g_gain = 1;
+bool g_two_passes = false;
+
+#include "model_weights.h"
 
 int g_pending_order[kMaxSlots] = {};
 int g_pending_head = 0;
@@ -326,11 +339,11 @@ NVSDK_NGX_Result SafeCreate(
     }
 }
 
-NVSDK_NGX_Result SafeEvaluate(ID3D12GraphicsCommandList *list)
+NVSDK_NGX_Result SafeEvaluate(ID3D12GraphicsCommandList *list, const NrPass &pass)
 {
     __try
     {
-        return g_evaluate_feature(list, g_feature, g_params, nullptr);
+        return g_evaluate_feature(list, pass.feature, pass.params, nullptr);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -339,19 +352,19 @@ NVSDK_NGX_Result SafeEvaluate(ID3D12GraphicsCommandList *list)
     }
 }
 
-void SafeReleaseFeature()
+void SafeReleaseFeature(NVSDK_NGX_Handle *&feature)
 {
-    if (g_feature == nullptr || g_release_feature == nullptr)
+    if (feature == nullptr || g_release_feature == nullptr)
         return;
     __try
     {
-        g_release_feature(g_feature);
+        g_release_feature(feature);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
         Log("ReleaseFeature raised SEH 0x%08X (ignored)", GetExceptionCode());
     }
-    g_feature = nullptr;
+    feature = nullptr;
 }
 
 D3D12_HEAP_PROPERTIES HeapProperties(D3D12_HEAP_TYPE type)
@@ -633,47 +646,49 @@ int ScalingRatioCallback(NVSDK_NGX_Parameter *parameters)
     return 1;
 }
 
-void SetCreateParameters()
+void SetCreateParameters(NVSDK_NGX_Parameter *params, unsigned preset)
 {
     const int width = static_cast<int>(g_width);
     const int height = static_cast<int>(g_height);
     const int feature_width = static_cast<int>(g_feature_width);
     const int feature_height = static_cast<int>(g_feature_height);
-    g_params->Set("DLSSNR.Width", feature_width);
-    g_params->Set("DLSSNR.Height", feature_height);
-    g_params->Set("DLSSNR.InputWidth", width);
-    g_params->Set("DLSSNR.InputHeight", height);
-    g_params->Set("DLSSNR.OutputWidth", width);
-    g_params->Set("DLSSNR.OutputHeight", height);
-    g_params->Set("DLSSNR.Output.Width", width);
-    g_params->Set("DLSSNR.Output.Height", height);
-    g_params->Set("DLSSNR.Upscaling", 0);
-    g_params->Set("DLSSNR.Scale", 1.0f);
-    g_params->Set("DLSSNR.ScalingRatio", 1.0f);
-    g_params->Set(
+    params->Set("DLSSNR.Width", feature_width);
+    params->Set("DLSSNR.Height", feature_height);
+    params->Set("DLSSNR.InputWidth", width);
+    params->Set("DLSSNR.InputHeight", height);
+    params->Set("DLSSNR.OutputWidth", width);
+    params->Set("DLSSNR.OutputHeight", height);
+    params->Set("DLSSNR.Output.Width", width);
+    params->Set("DLSSNR.Output.Height", height);
+    params->Set("DLSSNR.Upscaling", 0);
+    params->Set("DLSSNR.Scale", 1.0f);
+    params->Set("DLSSNR.ScalingRatio", 1.0f);
+    params->Set(
         "DLSSNRComputeScalingRatioCallback",
         static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(&ScalingRatioCallback)));
-    g_params->Set("DLSSNR.Hint.Render.Preset", g_options.preset);
-    g_params->Set("Width", width);
-    g_params->Set("Height", height);
-    g_params->Set("PerfQualityValue", 2u);
-    g_params->Set("CreationNodeMask", 1);
-    g_params->Set("VisibilityNodeMask", 1);
-    g_params->Set(
+    params->Set("DLSSNR.Hint.Render.Preset", preset);
+    params->Set("Width", width);
+    params->Set("Height", height);
+    params->Set("PerfQualityValue", 2u);
+    params->Set("CreationNodeMask", 1);
+    params->Set("VisibilityNodeMask", 1);
+    params->Set(
         "DLSS.Feature.Create.Flags",
         IsHdrProfile() ? static_cast<int>(NVSDK_NGX_DLSS_Feature_Flags_IsHDR) : 0);
 }
 
-void SetEvaluationParameters(
-    Slot &slot, bool reset, UINT base_x = 0, UINT base_y = 0,
-    UINT rect_width = 0, UINT rect_height = 0)
+#include "output_gain.h"
+
+void SetEvaluationParameters(NVSDK_NGX_Parameter *params, const Options &look,
+    Slot &slot, ID3D12Resource *input, ID3D12Resource *output, bool reset,
+    UINT base_x, UINT base_y, UINT rect_width, UINT rect_height)
 {
     ID3D12Resource *motion = g_config.zero_guidance_fast_path ? g_zero_motion : slot.motion;
     ID3D12Resource *depth = UsesDepth() ? slot.depth : g_zero_depth;
-    g_params->Set("DLSSNR.Color", slot.color);
-    g_params->Set("DLSSNR.Output", slot.output);
-    g_params->Set("DLSSNR.MVec", motion);
-    g_params->Set("DLSSNR.Depth", depth);
+    params->Set("DLSSNR.Color", input);
+    params->Set("DLSSNR.Output", output);
+    params->Set("DLSSNR.MVec", motion);
+    params->Set("DLSSNR.Depth", depth);
 
     struct RectKeys
     {
@@ -688,34 +703,55 @@ void SetEvaluationParameters(
         {"DLSSNR.MVecSubrectBaseX", "DLSSNR.MVecSubrectBaseY", "DLSSNR.MVecSubrectWidth", "DLSSNR.MVecSubrectHeight"},
         {"DLSSNR.DepthSubrectBaseX", "DLSSNR.DepthSubrectBaseY", "DLSSNR.DepthSubrectWidth", "DLSSNR.DepthSubrectHeight"},
     };
-    if (rect_width == 0)
-        rect_width = g_width;
-    if (rect_height == 0)
-        rect_height = g_height;
     for (const auto &item : keys)
     {
-        g_params->Set(item.x, static_cast<int>(base_x));
-        g_params->Set(item.y, static_cast<int>(base_y));
-        g_params->Set(item.width, static_cast<int>(rect_width));
-        g_params->Set(item.height, static_cast<int>(rect_height));
+        params->Set(item.x, static_cast<int>(base_x));
+        params->Set(item.y, static_cast<int>(base_y));
+        params->Set(item.width, static_cast<int>(rect_width));
+        params->Set(item.height, static_cast<int>(rect_height));
     }
 
-    g_params->Set("DLSSNR.MVecScaleX", g_options.motion_scale_x);
-    g_params->Set("DLSSNR.MVecScaleY", g_options.motion_scale_y);
-    g_params->Set("DLSSNR.DepthInverted", g_options.depth_convention != 1 ? 1u : 0u);
-    g_params->Set("DLSSNR.Indicator.Invert.X.Axis", 0u);
-    g_params->Set("DLSSNR.Indicator.Invert.Y.Axis", 0u);
-    g_params->Set("DLSSNR.Enabled", 1u);
-    g_params->Set("DLSSNR.Reset", reset ? 1u : 0u);
-    g_params->Set("DLSSNR.Style", g_options.style);
-    g_params->Set("DLSSNR.Intensity", g_options.intensity);
-    g_params->Set("DLSSNR.LocalToneStrength", g_options.local_tone);
-    g_params->Set("DLSSNR.LocalStructureStrength", g_options.local_struct);
-    g_params->Set("DLSSNR.SkinStructureStrength", g_options.skin_struct);
-    g_params->Set("DLSSNR.UseAutoMask", g_options.use_auto_mask);
-    g_params->Set("DLSSNR.UICorrection", g_options.ui_correction);
-    g_params->Set("DLSS.Pre.Exposure", 1.0f);
-    g_params->Set("DLSS.Exposure.Scale", 1.0f);
+    params->Set("DLSSNR.MVecScaleX", g_options.motion_scale_x);
+    params->Set("DLSSNR.MVecScaleY", g_options.motion_scale_y);
+    params->Set("DLSSNR.DepthInverted", g_options.depth_convention != 1 ? 1u : 0u);
+    params->Set("DLSSNR.Indicator.Invert.X.Axis", 0u);
+    params->Set("DLSSNR.Indicator.Invert.Y.Axis", 0u);
+    params->Set("DLSSNR.Enabled", 1u);
+    params->Set("DLSSNR.Reset", reset ? 1u : 0u);
+    params->Set("DLSSNR.Style", look.style);
+    params->Set("DLSSNR.Intensity", look.intensity);
+    params->Set("DLSSNR.LocalToneStrength", look.local_tone);
+    params->Set("DLSSNR.LocalStructureStrength", look.local_struct);
+    params->Set("DLSSNR.SkinStructureStrength", look.skin_struct);
+    params->Set("DLSSNR.UseAutoMask", look.use_auto_mask);
+    params->Set("DLSSNR.UICorrection", look.ui_correction);
+    params->Set("DLSS.Pre.Exposure", 1.0f);
+    params->Set("DLSS.Exposure.Scale", 1.0f);
+}
+
+NVSDK_NGX_Result EvaluatePasses(Slot &slot, bool reset, UINT x = 0, UINT y = 0,
+    UINT width = 0, UINT height = 0)
+{
+    if (!width) width = g_width;
+    if (!height) height = g_height;
+    // Keep the source intact for overlapping tiles and the final output blend.
+    auto *last = g_gain == 1 ? slot.output : slot.scratch;
+    auto *between = g_gain == 1 ? slot.scratch : slot.output;
+    auto *first = g_two_passes ? between : last;
+    SetEvaluationParameters(g_passes[0].params, g_options, slot, slot.color, first,
+                            reset, x, y, width, height);
+    auto result = SafeEvaluate(slot.list, g_passes[0]);
+    if (NgxSucceeded(result) && g_two_passes)
+    {
+        // The same command list orders both features. Each owns its own history.
+        SetEvaluationParameters(g_passes[1].params, g_second, slot, first, last,
+                                reset, x, y, width, height);
+        result = SafeEvaluate(slot.list, g_passes[1]);
+        if (!NgxSucceeded(result)) Log("NR pass 2 failed: 0x%08X", result);
+    }
+    if (NgxSucceeded(result) && g_gain != 1)
+        output_gain::Record(slot, x, y, width, height);
+    return result;
 }
 
 void ReleaseSlotResources(Slot &slot)
@@ -725,6 +761,7 @@ void ReleaseSlotResources(Slot &slot)
     ReleaseStaging(slot.depth_upload);
     ReleaseStaging(slot.output_readback);
     Release(slot.color);
+    Release(slot.scratch);
     Release(slot.output);
     Release(slot.motion);
     Release(slot.depth);
@@ -803,7 +840,7 @@ bool CreateFrameResources()
         // Row-pitch and resource alignment padding included conservatively.
         const uint64_t frame = ((uint64_t(g_width) * frame_bpp + 255) / 256 * 256 * g_height + 65535) / 65536 * 65536;
         const uint64_t map = ((uint64_t(g_width) * 4 + 255) / 256 * 256 * g_height + 65535) / 65536 * 65536;
-        const uint64_t slot_gpu = 2 * frame + (g_config.zero_guidance_fast_path ? 0 : 2 * map);
+        const uint64_t slot_gpu = (g_two_passes || g_gain != 1 ? 3 : 2) * frame + (g_config.zero_guidance_fast_path ? 0 : 2 * map);
         const uint64_t reserve = (1536 + (g_options.guidance_mode ? 1024ull : 0ull)) * host_queue::kMiB;
         g_slot_count = host_queue::Limit(g_slot_count, slot_gpu, available, reserve, known);
         MEMORYSTATUSEX ram = {};
@@ -822,6 +859,11 @@ bool CreateFrameResources()
         slot.output = CreateTexture(FrameDxgiFormat(), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         if (slot.color == nullptr || slot.output == nullptr)
             return false;
+        if (g_two_passes || g_gain != 1)
+        {
+            slot.scratch = CreateTexture(FrameDxgiFormat(), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            if (!slot.scratch) return false;
+        }
         if (!g_config.zero_guidance_fast_path)
         {
             slot.motion = CreateTexture(DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE);
@@ -840,6 +882,7 @@ bool CreateFrameResources()
                 return false;
         }
     }
+    if (g_gain != 1 && !output_gain::Create()) return false;
     if (g_config.zero_guidance_fast_path)
     {
         g_zero_motion = CreateTexture(DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE);
@@ -863,11 +906,13 @@ void ReleaseFeatureResources()
     WaitAll();
     gpu_frames::Close();
     gpu_flow::Close();
-    SafeReleaseFeature();
-    if (g_params != nullptr)
+    output_gain::Close();
+    for (int i = 1; i >= 0; --i)
     {
-        NVSDK_NGX_D3D12_DestroyParameters(g_params);
-        g_params = nullptr;
+        auto &pass = g_passes[i];
+        SafeReleaseFeature(pass.feature);
+        if (pass.params) NVSDK_NGX_D3D12_DestroyParameters(pass.params);
+        pass = {};
     }
     for (auto &slot : g_slots)
         ReleaseSlotResources(slot);
@@ -970,8 +1015,7 @@ bool ProcessCompatibility(
     }
     if (!BeginCommands(slot))
         return false;
-    SetEvaluationParameters(slot, reset);
-    const NVSDK_NGX_Result evaluated = SafeEvaluate(slot.list);
+    const NVSDK_NGX_Result evaluated = EvaluatePasses(slot, reset);
     if (!NgxSucceeded(evaluated))
     {
         Log("EvaluateFeature compatibility -> 0x%08X", evaluated);
@@ -1021,8 +1065,7 @@ bool ProcessTiledSubrects(
                 return false;
             // Each rectangle is an independent still-image region. Resetting prevents
             // temporal history from one spatial tile contaminating the next one.
-            SetEvaluationParameters(slot, true, x.start, y.start, x.size, y.size);
-            const NVSDK_NGX_Result evaluated = SafeEvaluate(slot.list);
+            const NVSDK_NGX_Result evaluated = EvaluatePasses(slot, true, x.start, y.start, x.size, y.size);
             if (!NgxSucceeded(evaluated))
             {
                 Log("EvaluateFeature tiled rect=%u,%u %ux%u -> 0x%08X",
@@ -1099,9 +1142,8 @@ bool ProcessMergedTransient(
         if (UsesDepth())
             RecordUpload(slot.list, depth_upload, slot.depth);
     }
-    SetEvaluationParameters(slot, reset);
     {
-        const NVSDK_NGX_Result evaluated = SafeEvaluate(slot.list);
+        const NVSDK_NGX_Result evaluated = EvaluatePasses(slot, reset);
         if (!NgxSucceeded(evaluated))
         {
             Log("EvaluateFeature merged transient -> 0x%08X", evaluated);
@@ -1154,8 +1196,7 @@ bool EnqueueFrame(const void *color, const float *motion, const float *depth, bo
         if (UsesDepth())
             RecordUpload(slot.list, slot.depth_upload, slot.depth);
     }
-    SetEvaluationParameters(slot, reset);
-    const NVSDK_NGX_Result evaluated = SafeEvaluate(slot.list);
+    const NVSDK_NGX_Result evaluated = EvaluatePasses(slot, reset);
     if (!NgxSucceeded(evaluated))
     {
         Log("EvaluateFeature merged slot=%d -> 0x%08X", index, evaluated);
@@ -1209,32 +1250,33 @@ bool CreateFeatureResources(UINT width, UINT height, int preset)
         ReleaseFeatureResources();
         return false;
     }
-    NVSDK_NGX_Result allocated = NVSDK_NGX_D3D12_AllocateParameters(&g_params);
-    Log("AllocateParameters -> 0x%08X params=%p", allocated, static_cast<void *>(g_params));
-    if (!NgxSucceeded(allocated) || g_params == nullptr)
-    {
-        ReleaseFeatureResources();
-        return false;
-    }
-    SetCreateParameters();
     Slot &slot = g_slots[0];
-    if (!BeginCommands(slot))
+    for (int i = 0; i < (g_two_passes ? 2 : 1); ++i)
     {
-        ReleaseFeatureResources();
-        return false;
-    }
-    const NVSDK_NGX_Result created = SafeCreate(slot.list, g_params, &g_feature);
-    Log("CreateFeature(18) -> 0x%08X feature=%p", created, static_cast<void *>(g_feature));
-    if (!NgxSucceeded(created) || g_feature == nullptr)
-    {
-        AbortCommands(slot);
-        ReleaseFeatureResources();
-        return false;
-    }
-    if (!SubmitCommands(slot, true))
-    {
-        ReleaseFeatureResources();
-        return false;
+        NrPass &pass = g_passes[i];
+        const unsigned model = i == 0 ? g_options.preset : g_second.preset;
+        auto allocated = NVSDK_NGX_D3D12_AllocateParameters(&pass.params);
+        if (!NgxSucceeded(allocated) || !pass.params || !BeginCommands(slot))
+        {
+            Log("NR pass %d setup failed (AllocateParameters=0x%08X)", i + 1, allocated);
+            ReleaseFeatureResources();
+            return false;
+        }
+        SetCreateParameters(pass.params, model);
+        const auto created = SafeCreate(slot.list, pass.params, &pass.feature);
+        Log("CreateFeature(18) pass=%d preset=%u -> 0x%08X feature=%p",
+            i + 1, model, created, static_cast<void *>(pass.feature));
+        if (!NgxSucceeded(created) || !pass.feature)
+        {
+            AbortCommands(slot);
+            ReleaseFeatureResources();
+            return false;
+        }
+        if (!SubmitCommands(slot, true))
+        {
+            ReleaseFeatureResources();
+            return false;
+        }
     }
     g_ready = true;
     g_needs_recreate = false;
@@ -1462,16 +1504,27 @@ DWORD WINAPI TeardownThread(LPVOID)
     gpu_output::Close();
     if (g_initialized && g_device != nullptr)
     {
-        // The current DLSS-NR runtime can deadlock inside Shutdown1 after a
-        // video frame has been evaluated. Let process teardown reclaim NGX;
-        // releasing our D3D12 objects and restoring the hook remains safe.
-        Log("NGX Shutdown1 skipped to avoid driver teardown deadlock");
+        // Pair the runtime's Init_Ext with its own device shutdown before
+        // unloading it. The driver must not drain its work under loader lock.
+        auto shutdown = reinterpret_cast<decltype(&NVSDK_NGX_D3D12_Shutdown1)>(
+            GetProcAddress(g_runtime, "NVSDK_NGX_D3D12_Shutdown1"));
+        if (shutdown)
+        {
+            Log("Closing NR device");
+            __try { Log("NR device closed: 0x%08X", shutdown(g_device)); }
+            __except (EXCEPTION_EXECUTE_HANDLER) { Log("NR shutdown exception 0x%08X", GetExceptionCode()); }
+        }
     }
     g_initialized = false;
+    model_weights::Restore();
+    g_gain = 1;
+    g_two_passes = false;
     RestoreCallerHook();
+    Log("Releasing NR device objects");
     ReleaseDeviceObjects();
     if (g_runtime != nullptr)
     {
+        Log("Unloading NR runtime");
         FreeLibrary(g_runtime);
         g_runtime = nullptr;
     }
@@ -1661,7 +1714,7 @@ extern "C" __declspec(dllexport) int dlssnr_init(
         return 0;
     }
     if (log_path != nullptr)
-        _wfopen_s(&g_log, log_path, L"w");
+        g_log = _wfsopen(log_path, L"w", _SH_DENYWR);
     Log("=== dlssnr_host_v2 init w=%d h=%d preset=%d ===", width, height, preset);
     Log("frame contract: format=%s profile=%d hdr=%d",
         g_frame_format == FrameFormat::Rgba16Float ? "RGBA16F" : "RGBA8",
@@ -1715,6 +1768,33 @@ extern "C" __declspec(dllexport) int dlssnr_init(
     g_width = static_cast<UINT>(std::max(width, 0));
     g_height = static_cast<UINT>(std::max(height, 0));
     g_options.preset = static_cast<unsigned int>(std::max(preset, 0));
+    return 1;
+}
+
+// Called once after init and before feature creation. Recreating for motion keeps this plan.
+extern "C" __declspec(dllexport) int dlssnr_configure_passes(
+    float gain, int second, int style, float intensity, float tone, float structure, float skin,
+    int mask, const wchar_t *weights)
+{
+    if (!g_initialized || g_ready || !std::isfinite(gain) || gain < 0 || gain > 2 ||
+        second < 0 || second > 2) return 0;
+    if (second && (second == 2 || g_options.preset == 2) &&
+        !FindResourceW(g_runtime, L"WEIGHTS_CC_SMALL_FP8", MAKEINTRESOURCEW(10)))
+    {
+        Log("Dual pass requests B but this runtime has no B model");
+        return 0;
+    }
+    if (weights && *weights && !model_weights::Apply(weights)) return 0;
+    g_gain = gain;
+    g_two_passes = second != 0;
+    g_second.preset = second;
+    g_second.style = style;
+    g_second.intensity = intensity;
+    g_second.local_tone = tone;
+    g_second.local_struct = structure;
+    g_second.skin_struct = skin;
+    g_second.use_auto_mask = mask != 0;
+    Log("NR output gain=%.3f pass2=%d", gain, second);
     return 1;
 }
 

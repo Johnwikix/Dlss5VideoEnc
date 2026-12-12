@@ -72,7 +72,7 @@ NVDEC 部分参考 `little-fancy-tool-ava` 的混合处理方式，保留 NR / V
 - ⚡ **CUDA GPU 时序处理**：SDR 和 HDR 开启光流时，灰度转换、运动矢量展开、置信度过滤和修正量累积默认在 CUDA 执行，NVOFA 负责估计光流。NR 与 CUDA 共享 RGBA8 或 RGBA16F 帧，运动场和历史平面留在显存。兼容的解码、超分和编码接口仍传递主机帧。关闭光流、宿主过旧或显存互操作不可用时走兼容路径，也可用 `--gpu-temporal 0` 做同配置对照
 - HDR 同时启用精细光流和连续历史时，显存足够则重叠执行下一帧的光流准备和当前帧的 NR 及历史累积。两段各自按源帧顺序运行。`--nr-queue 0` 可用同配置对照串行显存路径
 - 🎛️ **独立开关**：界面「光流运动矢量」「NR 连续历史」默认勾选并随设置保存；关闭光流保留静态区域累积，关闭连续历史则每帧重置 NR 并停止修正量累积。Core 分别用 `MotionGuidance`、`ContinuousHistory`、`TemporalStabilization` 控制；「精细光流匹配」（`FineMotion` / `--fine-motion 1`）可请求更细网格，默认关闭，不支持时自动回退。对照零运动引导路径用 `--temporal 0 --motion-guidance 0`
-- 📐 **参数上限**：强度、局部色调、局部结构及皮肤结构统一限制到 0–5×（UI 步长 0.1），旧设置和 CLI 的超限数值同样收敛，非有限数值回退默认值。20× 的局部参数会使模型输出彩色异常
+- 📐 **NR 强度** 在工作台可设为 0–1×，旧设置高于 1× 时滑块回到 1×。局部色调、局部结构、皮肤结构仍为 0–5×，CLI 第一遍的 `--intensity` 保留 0–5× 兼容范围。需要更明显的变化可调「输出增强」或启用第二遍
 - 🔍 **降级与边界**：光流接口不可用或不支持输入尺寸时自动改用静态区域累积，可在日志确认实际路径；该处理增加转码耗时，可降低闪烁，但错误光流和无真实深度的场景仍可能有残余伪影
 
 思路参考 [Magpie 的时序稳定实现](https://github.com/SAOG0721/Magpie/blob/experimental/src/Magpie.Core/DLSSNRTemporal.cpp)，修复与实现记录见 [NR 时序修复](docs/DLSSNR_TEMPORAL_FIX.md)、[GPU 时序报告](docs/GPU_TEMPORAL_2026-10-25.md) 与 [强度与光流修复记录](docs/NR_STRENGTH_AND_MOTION.md)。
@@ -101,6 +101,21 @@ SDR 源选择「强制 HDR10 / PQ」后使用 NVIDIA 驱动 RTX Video HDR 做真
 
 驱动接口无需 RTX Video SDK，但要求支持 TrueHDR 的 NVIDIA RTX GPU / 驱动与本项目原生宿主。执行 `native\vsr_host\build-hdr.bat`（`build.bat` 也会构建）生成 `runtime\driver_hdr_host.dll`，发布脚本随包携带；初始化不支持或帧处理失败时明确报错，预览继续显示源帧阶段的 SDR 画面。实现、色彩约定与验证见 [驱动 HDR 接入记录](docs/SMOOTH_MOTION_RTX_HDR.md)。
 
+### 🎛️ DLSS NR 权重、第二遍与输出增强
+
+默认使用 **A 单遍、内置权重、输出增强 1×**。设置在下次启动队列时生效。源码构建请先运行 `native\build-host.bat` 更新 `runtime\dlssnr_host_v2.dll`。旧宿主可继续使用默认路径。
+
+- **B 模型权重** 适用于 310.9.16 的 B 和自动预设。可从 [OptiScaler-F5 v0.1.42](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42) 单独获取 `Optional-Model-Weights.zip`，将其中的 `nr_weights` 解压到 `mods`、`runtime` 或设置页指定的 NR 目录。工作台会查找 `nr_weights/<名称>/WEIGHTS_CC_SMALL_FP8.*.diff`，也可手动选择文件。设置保存文件路径。可先试 StrongB-FF7R-1250，RealPhoto-R7-EMA500 仅限非商业用途。发布包不含这些权重。
+- 各遍的 B 共用同一组差分，A 始终使用内置权重。宿主仅在进程内加载 NRWD v1，核对长度、基础模型和合成结果的 CRC32，保留磁盘上的原始 DLL。文件缺失、损坏或不匹配会报错。仅使用 A 时工作台忽略已保存的 B 权重，命令行显式指定无效组合会报错。
+- **第二遍** 可选关闭、A 或 B。第二遍处理同一帧第一遍的输出，两遍使用独立的 NGX 历史，切镜时一同重置。第二遍可单独设置风格、模型强度、色调、结构、皮肤结构和自动掩码，会增加耗时和显存占用。
+- **输出增强** 在两遍结束后、视频时序稳定前，按原始 NR 输入与最终结果的差值在 GPU 上调整。0× 保留 NR 输入，1× 保留模型结果，1–2× 放大变化并限制额外增量。过强可能加重边缘光晕或色偏，建议先试 1.2×。
+
+CLI 和应用 `--autorun` 共用 `--nr-weights-b`、`--nr-gain 0..2`、`--nr-pass2 off|a|b`。第二遍参数包括 `--nr-pass2-style 0|1|2`、`--nr-pass2-intensity 0..1`、`--nr-pass2-tone`、`--nr-pass2-structure`、`--nr-pass2-skin`（各 0–5）和 `--nr-pass2-mask 0|1`。单独指定第二遍参数会启用 B。仅试 StrongB 时选 `--nr-preset b` 并省略第二遍参数。
+
+```powershell
+dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 --output nr.mp4 --nr-preset a --nr-pass2 b --nr-pass2-intensity 0.6 --nr-weights-b "mods/nr_weights/StrongB-FF7R-1250/WEIGHTS_CC_SMALL_FP8.B363EDC9.diff" --nr-gain 1.2
+```
+
 ### 🗃️ DLSS NR 运行库与模型预设
 
 界面的「NR 版本」从 `runtime\`、设置页指定的运行库目录与 `mods\` 递归发现 `nvngx_dlssnr*.dll`（用户目录条目带 `custom/` 前缀），显示 DLL 的 PE 数值版本与目录标签，**没有版本白名单**；明确选择按相对路径作为 ID 保存。旧的内置激活版 `runtime/nvngx_dlssnr.dll` 缺失时，如果能自动找到可用运行库，就切回「自动」。其他已保存的 ID 缺失时显示「已缺失 · <旧 ID>」，需重新选择才能开始转码。
@@ -109,7 +124,7 @@ SDR 源选择「强制 HDR10 / PQ」后使用 NVIDIA 驱动 RTX Video HDR 做真
 
 「自动」解析链（命中即停）：`DLSS5_NR_RUNTIME_DLL` → `mods` 覆盖 → **设置页指定的运行库目录**（激活版 → 代际匹配 → 最低版本）→ `DLSS5_GPU_SERIES` 指定目录 → **根目录激活版 `runtime\nvngx_dlssnr.dll`** → 按显卡代际匹配 `nr\` 变体（仅当根目录未放置）→ `nr\` 全场最低版本。未指定自定义目录时行为与历史版本一致。代际匹配按显存最大的 NVIDIA 适配器识别 RTX 20/30/40/50（依 PCI 设备号段），只挑目录名声明支持该代际的变体，**版本低者优先**，版本未知排最后；关闭 NR 时不解析或加载所选 DLL。需要并存多个版本时可用 `runtime\30`、`runtime\40`、`runtime\50` 布局并设置 `DLSS5_GPU_SERIES`。
 
-**全部版本均可完整转码**：曾存在的驱动层死锁（同一调用线程先 EvaluateFeature 再做 NGX teardown 时挂起）已在宿主 `dlssnr_host_v2.dll` 修复——teardown 移到工作线程并带 3 秒看门狗；极少数看门狗放弃清理时，同进程后续 NR 会话会明确报错（重启应用即可），不影响已完成的输出，`nr\` 深层路径也不再受此限制。
+宿主在工作线程释放两遍模型，并在运行库提供 `NVSDK_NGX_D3D12_Shutdown1` 时先关闭设备再卸载 DLL。若 3 秒看门狗超时，已完成的输出不受影响，后续 NR 任务需重启应用。
 
 当前 `runtime` 仅随附 310.9.16 社区版。移除 310.8 系列 DLL 后，默认仍使用 A 预设。
 
@@ -169,7 +184,7 @@ dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 output-hdr.mp4 --
 | 类别 | 能力 | 说明 | 算法 / 实现 | 主要依赖 |
 | :--- | :--- | :--- | :--- | :--- |
 | 解码 | NVDEC / 软件解码 | 自动（优先 NVDEC）、强制 NVDEC、CPU 三档，首帧失败可完整回退 | FFmpeg 硬件帧 + CUDA 表面回读，不混用时序历史 | FFmpeg / NVDEC |
-| 降噪 | DLSS NR | 强度、局部色调 / 结构、皮肤结构 0–5×，A / B / auto 模型预设 | NGX 会话 + 独立宿主进程 | `nvngx_dlssnr.dll` / `dlssnr_host_v2.dll` |
+| 降噪 | DLSS NR | A / B / 自动、B 差分权重、可选第二遍、输出增强 0–2× | 进程内 NGX 会话 | `nvngx_dlssnr.dll` / `dlssnr_host_v2.dll` |
 | 时序 | 光流与历史累积 | 运动向量对齐修正量、切镜重置、CUDA GPU 时序处理 | NVIDIA Optical Flow API + NVOFA + D3D12 / CUDA 共享缓冲 | NVOFA / CUDA |
 | 超分 | RTX Video VSR | 关闭 / 2× / 4×，NR 前置或 SR 前置可选 | RTX Video SDK 后端 + 独立工作进程 + 共享显存纹理 | `vsr_host.dll` / `nvngx_vsr.dll` / `vsr_encoder.dll` |
 | 补帧 | NVIDIA Vulkan 光流 | 2× / 4× / 6×，SDR 与 HDR 16 位，10-bit 输出 | `fruc_vulkan` / `VK_NV_optical_flow`，进程内 DLL 调用 | 定制 FFmpeg / Vulkan |
@@ -244,6 +259,8 @@ dotnet run --project tests/Dlss5Demo.Tests -c Release
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --detect
 # RTX GPU 检查：光流方向/单位、HDR→SDR 会话切换
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --gpu
+# 310.9.16 双遍、权重、增强、取消重跑及队列一致性，视频至少 12 帧
+dotnet run --project tests/Dlss5Demo.Tests -c Release -- --nr-passes "小素材.mp4" "mods/nr_weights/StrongB-FF7R-1250/WEIGHTS_CC_SMALL_FP8.B363EDC9.diff"
 # 固定输入的真实 NR 闪烁对照 / 三份视频前 300 帧修正量变化
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --gpu-flicker "输入视频.mp4"
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --compare-video "原片.mp4" "处理前.mp4" "处理后.mp4"

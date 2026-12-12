@@ -7,6 +7,8 @@ set "ROOT=%~dp0.."
 set "SRC=%ROOT%\native\nr_host\dlssnr_host_v2.cpp"
 set "OUTPUT=%ROOT%\runtime"
 set "INTERMEDIATE=%ROOT%\build\native\host_v2"
+if defined DLSS5_HOST_OUTPUT set "OUTPUT=%DLSS5_HOST_OUTPUT%"
+if defined DLSS5_HOST_INTERMEDIATE set "INTERMEDIATE=%DLSS5_HOST_INTERMEDIATE%"
 set "NGX_INCLUDE=%ROOT%\third_party\NVIDIA-DLSS\include"
 set "NGX_LIB=%ROOT%\third_party\NVIDIA-DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib"
 
@@ -48,5 +50,5 @@ if not exist "%INTERMEDIATE%" mkdir "%INTERMEDIATE%"
 
 cl /nologo /std:c++17 /O2 /EHsc /MT /LD /I"%NGX_INCLUDE%" /Fo"%INTERMEDIATE%\dlssnr_host_v2.obj" ^
   "%SRC%" "%NGX_LIB%" D3D12.lib DXGI.lib Advapi32.lib User32.lib ^
-  /link /OUT:"%OUTPUT%\dlssnr_host_v2.dll" /PDB:"%INTERMEDIATE%\dlssnr_host_v2.pdb"
+  /link /OUT:"%OUTPUT%\dlssnr_host_v2.dll" /IMPLIB:"%INTERMEDIATE%\dlssnr_host_v2.lib" /PDB:"%INTERMEDIATE%\dlssnr_host_v2.pdb"
 exit /b %errorlevel%

@@ -39,15 +39,19 @@ string? outputDir = null;
 
 for (var index = 0; index < args.Length; index++)
 {
-    switch (args[index].ToLowerInvariant())
+    var key = args[index].ToLowerInvariant();
+    try
+    {
+        if (NrArguments.TryApply(key, args.ElementAtOrDefault(index + 1), ref options))
+        {
+            index++;
+            continue;
+        }
+    }
+    catch (ArgumentException error) { Console.Error.WriteLine(error.Message); return 1; }
+    switch (key)
     {
         case "--frames": maxFrames = int.Parse(args[++index]); break;
-        case "--style": options = options with { Style = int.Parse(args[++index]) }; break;
-        case "--intensity": options = options with { Intensity = float.Parse(args[++index]) }; break;
-        case "--local-tone": options = options with { LocalTone = float.Parse(args[++index]) }; break;
-        case "--local-struct": options = options with { LocalStructure = float.Parse(args[++index]) }; break;
-        case "--skin": options = options with { SkinStructure = float.Parse(args[++index]) }; break;
-        case "--auto-mask": options = options with { UseAutoMask = args[++index] == "1" }; break;
         case "--temporal": options = options with { TemporalStabilization = args[++index] != "0" }; break;
         case "--gpu-temporal": options = options with { UseGpuTemporalProcessing = args[++index] != "0" }; break;
         case "--continuous-history": options = options with { ContinuousHistory = args[++index] != "0" }; break;
@@ -61,7 +65,6 @@ for (var index = 0; index < args.Length; index++)
         case "--nr-before-sr": nrFirst = args[++index] != "0"; break;
         case "--nr": enableNr = args[++index] != "0"; break;
         case "--nr-runtime": nrRuntime = args[++index]; break;
-        case "--nr-preset": options = options with { Preset = DlssNrPresets.Parse(args[++index]) }; break;
         case "--interpolation-backend": interpolationBackend = FrameInterpolationBackends.Parse(args[++index]); break;
         case "--rife-model": rifeModel = Enum.Parse<RifeModel>(args[++index], true); break;
         case "--gpu-frames": gpuFrames = args[++index] != "0"; break;
@@ -89,6 +92,9 @@ if (inputs.Count == 0)
 {
     Console.WriteLine("用法: Dlss5TestCli <输入文件|目录>... [--output 输出(单输入)] [--output-dir 输出目录] [flags]");
     Console.WriteLine("NR 模型: --nr-preset auto|a|b（默认 a；a=310.8 旧模型，b=310.9.16 轻量模型）");
+    Console.WriteLine("NR 输出增强 --nr-gain 0..2 · 自定义 B 权重 --nr-weights-b 文件.diff");
+    Console.WriteLine("第二遍 --nr-pass2 off|a|b · --nr-pass2-intensity 0..1 · --nr-pass2-style 0|1|2");
+    Console.WriteLine("--nr-pass2-tone 0..5 · --nr-pass2-structure 0..5 · --nr-pass2-skin 0..5 · --nr-pass2-mask 0|1");
     Console.WriteLine("示例: Dlss5TestCli a.mp4 b.mkv --frames 60 · Dlss5TestCli F:\\Captures --output-dir F:\\Out");
     return 1;
 }

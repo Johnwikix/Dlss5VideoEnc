@@ -5,6 +5,35 @@ application, under the accompanying MIT license. It replaces the build-time
 dependency on a mutable, ignored `_ref` checkout. Build with
 `native/build-host.bat`; NVIDIA NGX headers/libraries remain in `third_party`.
 
+Use `DLSS5_HOST_OUTPUT` and `DLSS5_HOST_INTERMEDIATE` to redirect the DLL
+and build intermediates for isolated tests. The Windows SDK supplies Cabinet
+for LZMS decompression and D3DCompiler for the output gain shader.
+
+## Optional second pass, B weights and output gain
+
+Call `dlssnr_configure_passes` once after `dlssnr_init` and before
+`dlssnr_create_feature` when using these extensions. Omit this call for a
+single pass with the built-in weights and unit gain. The second preset is
+0 (off), 1 (A) or 2 (B). Each feature owns its NGX parameters and history.
+They share the original motion field, depth and reset flag. Changing motion
+guidance recreates both features with the same pass settings.
+
+`model_weights.h` reads the [OptiScaler-F5 NRWD v1 format](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42).
+It validates the resource size and base CRC32, decompresses the byte differences
+with LZMS and verifies the reconstructed CRC32. Only the process-private copy
+of the read-only `WEIGHTS_CC_SMALL_FP8` data resource changes. Shutdown restores
+it before unloading the runtime. Both B passes use the same weights. A failed
+selection aborts session creation. Obtain trusted weight sets separately.
+
+An extra texture per in-flight slot is allocated only for two passes or non-unit
+gain. `output_gain.h` scales the final correction against the original input
+before temporal filtering. For gain above 1, the extra change per channel is
+limited to half the larger absolute input or result value. The shader clamps
+normalized RGB to [0, 1] and keeps the input alpha. Tiled jobs restrict this
+operation to the active rectangle.
+
+## Shared frames
+
 `gpu_frames.h` adds per-slot committed D3D12 shared buffers for RGBA input,
 R16G16 motion and NR output. The managed CUDA owner checks the adapter LUID
 before importing them. Existing CPU process/enqueue/dequeue interfaces retain

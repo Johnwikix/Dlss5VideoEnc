@@ -94,6 +94,15 @@ public partial class WorkbenchView : UserControl
         AttachValueLabel(LocalToneSlider, LocalToneValue);
         AttachValueLabel(LocalStructSlider, LocalStructValue);
         AttachValueLabel(SkinSlider, SkinValue);
+        AttachValueLabel(SecondIntensitySlider, SecondIntensityValue);
+        AttachValueLabel(SecondToneSlider, SecondToneValue);
+        AttachValueLabel(SecondStructureSlider, SecondStructureValue);
+        AttachValueLabel(SecondSkinSlider, SecondSkinValue);
+        AttachValueLabel(OutputGainSlider, OutputGainValue);
+        NrPresetBox.SelectionChanged += (_, _) => UpdatePassControls();
+        SecondPresetBox.SelectionChanged += (_, _) => UpdatePassControls();
+        WeightsBox.SelectionChanged += (_, _) => ToolTip.SetTip(WeightsBox, SelectedWeights);
+        UpdatePassControls();
         QualitySlider.PropertyChanged += (_, args) =>
         {
             if (args.Property.Name == nameof(Slider.Value)) QualityValue.Text = ((int)QualitySlider.Value).ToString(CultureInfo.InvariantCulture);
@@ -149,6 +158,10 @@ public partial class WorkbenchView : UserControl
         target.EnableNr = EnableNrBox.IsChecked == true;
         target.NrRuntimeId = (NrRuntimeBox.SelectedItem as NrRuntimeInfo)?.Id ?? "";
         target.DlssNrPreset = NrPresetBox.SelectedIndex;
+        target.NrWeightsB = SelectedWeights;
+        target.EnableNrSecondPass = SecondPresetBox.SelectedIndex > 0;
+        target.NrSecondPass = CollectSecondPass();
+        target.NrOutputGain = OutputGainSlider.Value;
         target.DlssStyle = StyleBox.SelectedIndex;
         target.DlssIntensity = IntensitySlider.Value;
         target.DlssLocalTone = LocalToneSlider.Value;
@@ -198,6 +211,16 @@ public partial class WorkbenchView : UserControl
         var settings = _session!.Settings;
         EnableNrBox.IsChecked = settings.EnableNr;
         Select(NrPresetBox, settings.DlssNrPreset);
+        var second = settings.NrSecondPass ?? new NrPassOptions();
+        Select(SecondPresetBox, settings.EnableNrSecondPass && second.Preset is DlssNrPreset.Legacy or DlssNrPreset.Lightweight
+            ? (int)second.Preset : 0);
+        Select(SecondStyleBox, second.Style);
+        SecondIntensitySlider.Value = second.Intensity;
+        SecondToneSlider.Value = second.LocalTone;
+        SecondStructureSlider.Value = second.LocalStructure;
+        SecondSkinSlider.Value = second.SkinStructure;
+        SecondMaskBox.IsChecked = second.UseAutoMask;
+        OutputGainSlider.Value = settings.NrOutputGain;
         Select(StyleBox, settings.DlssStyle);
         IntensitySlider.Value = settings.DlssIntensity;
         LocalToneSlider.Value = settings.DlssLocalTone;
@@ -276,7 +299,36 @@ public partial class WorkbenchView : UserControl
         }
         NrRuntimeBox.ItemsSource = entries;
         NrRuntimeBox.SelectedItem = selected;
+        RefreshWeights((WeightsBox.SelectedItem as NrWeightFile)?.FilePath ?? _session?.Settings.NrWeightsB);
         UpdateProcessingOrderHint();
+    }
+
+    private string SelectedWeights => (WeightsBox.SelectedItem as NrWeightFile)?.FilePath ?? "";
+    private bool UsesB => NrPresetBox.SelectedIndex is 0 or 2 || SecondPresetBox.SelectedIndex == 2;
+
+    private void UpdatePassControls()
+    {
+        SecondSettings.IsVisible = SecondPresetBox.SelectedIndex > 0;
+        WeightsSettings.IsEnabled = UsesB;
+    }
+
+    private void RefreshWeights(string? path)
+    {
+        var files = NrWeightFile.Discover(path);
+        WeightsBox.ItemsSource = files;
+        WeightsBox.SelectedItem = files.FirstOrDefault(f =>
+            string.Equals(f.FilePath, path, StringComparison.OrdinalIgnoreCase)) ?? files[0];
+    }
+
+    private async void BrowseWeights_Click(object? sender, RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this) is not { } top) return;
+        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "选择 B 模型差分权重",
+            FileTypeFilter = [new FilePickerFileType("NRWD 权重") { Patterns = ["*.diff"] }],
+        });
+        if (files.FirstOrDefault()?.TryGetLocalPath() is { Length: > 0 } path) RefreshWeights(path);
     }
 
     private void RenderPreviewFrames(object? sender, EventArgs e)
@@ -616,11 +668,25 @@ public partial class WorkbenchView : UserControl
     [DllImport("shell32.dll")]
     private static extern int SHOpenFolderAndSelectItems(nint item, uint count, nint children, uint flags);
 
+    private NrPassOptions CollectSecondPass() => new()
+    {
+        Preset = SecondPresetBox.SelectedIndex == 1 ? DlssNrPreset.Legacy : DlssNrPreset.Lightweight,
+        Style = SecondStyleBox.SelectedIndex,
+        Intensity = (float)SecondIntensitySlider.Value,
+        LocalTone = (float)SecondToneSlider.Value,
+        LocalStructure = (float)SecondStructureSlider.Value,
+        SkinStructure = (float)SecondSkinSlider.Value,
+        UseAutoMask = SecondMaskBox.IsChecked == true,
+    };
+
     private DlssNrOptions CollectDlssOptions()
     {
         return new DlssNrOptions
         {
             Preset = NrPresetBox.SelectedIndex is >= 0 and <= 2 ? (DlssNrPreset)NrPresetBox.SelectedIndex : DlssNrPreset.Legacy,
+            SecondPass = SecondPresetBox.SelectedIndex > 0 ? CollectSecondPass() : null,
+            WeightsB = UsesB ? SelectedWeights : "",
+            OutputGain = (float)OutputGainSlider.Value,
             Style = StyleBox.SelectedIndex,
             Intensity = (float)IntensitySlider.Value,
             LocalTone = (float)LocalToneSlider.Value,

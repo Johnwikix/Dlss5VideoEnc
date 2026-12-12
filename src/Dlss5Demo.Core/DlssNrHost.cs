@@ -7,6 +7,12 @@ public sealed record DlssNrOptions
 {
     /// <summary>NR model selected at feature creation. Defaults to the 310.8 legacy model; Auto follows the runtime.</summary>
     public DlssNrPreset Preset { get; init; } = DlssNrPreset.Legacy;
+    /// <summary>Null keeps the original single-pass path.</summary>
+    public NrPassOptions? SecondPass { get; init; }
+    /// <summary>Scale the final correction relative to the source, before temporal stabilization.</summary>
+    public float OutputGain { get; init; } = 1;
+    /// <summary>Optional NRWD v1 difference file for every B pass in this session.</summary>
+    public string WeightsB { get; init; } = "";
     /// <summary>Keep SDR motion validation and correction history on the GPU when the host supports shared frames.</summary>
     public bool UseGpuTemporalProcessing { get; init; } = true;
     public const double MaximumStrength = 5;
@@ -88,6 +94,10 @@ public sealed class DlssNrHost : IDisposable
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern int dlssnr_create_feature(int width, int height, int preset);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int dlssnr_configure_passes(float gain, int second, int style, float intensity,
+        float tone, float structure, float skin, int mask, [MarshalAs(UnmanagedType.LPWStr)] string weights);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern void dlssnr_set_options(int preset, int style, float intensity,
@@ -222,6 +232,8 @@ public sealed class DlssNrHost : IDisposable
                 runtimeDllPath);
 
         options = NormalizeOptions(options);
+        if (options.WeightsB.Length != 0 && !File.Exists(options.WeightsB))
+            throw new FileNotFoundException($"找不到 B 模型权重文件：{options.WeightsB}", options.WeightsB);
         PipelineLog.Info($"NR 运行库: {Path.GetFullPath(runtimeDllPath)}");
         var library = LoadHost(hostDllPath);
         try
@@ -244,6 +256,16 @@ public sealed class DlssNrHost : IDisposable
                 throw new InvalidOperationException(
                     "dlssnr_init 失败（D3D12 / NGX 初始化被拒绝）。dlss_run.log 末尾：\n" + tail);
             }
+            if (options.SecondPass != null || options.OutputGain != 1 || options.WeightsB.Length != 0)
+            {
+                if (!NativeLibrary.TryGetExport(library, nameof(dlssnr_configure_passes), out _))
+                    throw new NotSupportedException("当前 NR 宿主不支持双遍、输出增强或自定义权重，请更新 dlssnr_host_v2.dll。");
+                var second = options.SecondPass;
+                if (dlssnr_configure_passes(options.OutputGain, (int?)second?.Preset ?? 0, second?.Style ?? 0,
+                    second?.Intensity ?? 1, second?.LocalTone ?? 1, second?.LocalStructure ?? 1,
+                    second?.SkinStructure ?? .5f, second?.UseAutoMask == true ? 1 : 0, options.WeightsB) == 0)
+                    throw new InvalidOperationException("NR 配置失败，请检查 B 权重与运行库是否匹配。\n" + ReadLogTail(logPath, 900));
+            }
             if (dlssnr_create_feature(width, height, (int)options.Preset) == 0)
             {
                 var tail = ReadLogTail(logPath, 1200);
@@ -251,6 +273,10 @@ public sealed class DlssNrHost : IDisposable
             }
             PipelineLog.Info($"NGX NR 会话已创建: {width}×{height} hdr={hdr} tiling={tiling}");
             PipelineLog.Info($"NR 模型预设: {options.Preset} ({(int)options.Preset})");
+            if (options.SecondPass is { } pass)
+                PipelineLog.Info($"NR 第二遍: {pass.Preset} · 强度 {pass.Intensity} · 色调 {pass.LocalTone} · 结构 {pass.LocalStructure}");
+            if (options.OutputGain != 1) PipelineLog.Info($"NR 输出增强: {options.OutputGain}×");
+            if (options.WeightsB.Length != 0) PipelineLog.Info($"NR B 权重已加载: {options.WeightsB}");
             PipelineLog.Info($"NR 连续历史: {options.ContinuousHistory}; 光流运动矢量: {options.MotionGuidance}; 修正量累积: {options.TemporalStabilization}");
             return new DlssNrHost(library, width, height) { _options = options };
         }
@@ -264,13 +290,14 @@ public sealed class DlssNrHost : IDisposable
 
     private DlssNrOptions _options = new();
 
-    /// <summary>更新外观参数；对下一次 ProcessFrame 生效（preset 变更除外，需重建会话）。</summary>
+    /// <summary>更新第一遍外观。更改模型、权重、第二遍或输出增强需要重建会话。</summary>
     public void UpdateOptions(DlssNrOptions options)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         options = NormalizeOptions(options);
-        if (options.Preset != _options.Preset)
-            throw new InvalidOperationException("更改 NR 模型预设需要重新创建 NR 会话。");
+        if (options.Preset != _options.Preset || options.SecondPass != _options.SecondPass ||
+            options.OutputGain != _options.OutputGain || options.WeightsB != _options.WeightsB)
+            throw new InvalidOperationException("更改 NR 模型、第二遍、输出增强或权重需要重新创建 NR 会话。");
         _options = options;
         dlssnr_set_options((int)options.Preset, options.Style, options.Intensity,
             options.LocalTone, options.LocalStructure, options.SkinStructure,
@@ -317,16 +344,27 @@ public sealed class DlssNrHost : IDisposable
         return dlssnr_dequeue(output) != 0;
     }
 
-    internal static DlssNrOptions NormalizeOptions(DlssNrOptions options) => options with
+    internal static DlssNrOptions NormalizeOptions(DlssNrOptions options)
     {
-        Preset = Enum.IsDefined(options.Preset) ? options.Preset : DlssNrPreset.Legacy,
-        Intensity = NormalizeStrength(options.Intensity, 1),
-        LocalTone = NormalizeStrength(options.LocalTone, 1),
-        LocalStructure = NormalizeStrength(options.LocalStructure, 1),
-        SkinStructure = NormalizeStrength(options.SkinStructure, .5f),
-    };
+        var preset = Enum.IsDefined(options.Preset) ? options.Preset : DlssNrPreset.Legacy;
+        var second = options.SecondPass?.Normalize();
+        var weights = string.IsNullOrWhiteSpace(options.WeightsB) ? "" : Path.GetFullPath(options.WeightsB.Trim());
+        if (weights.Length != 0 && preset == DlssNrPreset.Legacy && second?.Preset != DlssNrPreset.Lightweight)
+            throw new ArgumentException("自定义 B 权重需要至少一遍使用 B 或自动预设。");
+        if (weights.Length != 0 && !Path.GetExtension(weights).Equals(".diff", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("请选择解压后的 B 模型 .diff 文件。");
+        return options with
+        {
+            Preset = preset, SecondPass = second, WeightsB = weights,
+            OutputGain = Math.Min(2, NormalizeStrength(options.OutputGain, 1)),
+            Intensity = NormalizeStrength(options.Intensity, 1),
+            LocalTone = NormalizeStrength(options.LocalTone, 1),
+            LocalStructure = NormalizeStrength(options.LocalStructure, 1),
+            SkinStructure = NormalizeStrength(options.SkinStructure, .5f),
+        };
+    }
 
-    private static float NormalizeStrength(float value, float fallback) =>
+    internal static float NormalizeStrength(float value, float fallback) =>
         float.IsFinite(value) ? Math.Clamp(value, 0f, (float)DlssNrOptions.MaximumStrength) : fallback;
 
     /// <summary>

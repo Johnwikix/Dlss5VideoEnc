@@ -135,7 +135,7 @@
                                 </StackPanel>
 
                                 <StackPanel>
-                                    <TextBlock Classes="FieldLabel" Text="NR 模型预设（Preset）" />
+                                    <TextBlock Classes="FieldLabel" Text="第一遍 · NR 模型预设" />
                                     <ComboBox x:Name="NrPresetBox" SelectedIndex="1" HorizontalAlignment="Stretch"
                                               AutomationProperties.AutomationId="NrPreset"
                                               AutomationProperties.Name="NR 模型预设">
@@ -173,13 +173,13 @@
 
                                 <StackPanel>
                                     <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Classes="FieldLabel" Text="强度" />
+                                        <TextBlock Classes="FieldLabel" Text="模型强度" />
                                         <TextBlock x:Name="IntensityValue" Grid.Column="1" Text="1.0×"
                                                    FontWeight="SemiBold"
                                                    Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
                                     </Grid>
-                                    <Slider x:Name="IntensitySlider" Minimum="0"
-                                            Maximum="{x:Static core:DlssNrOptions.MaximumStrength}" Value="1"
+                                    <Slider x:Name="IntensitySlider" Minimum="0" Maximum="1" Value="1"
+                                            AutomationProperties.Name="第一遍模型强度"
                                             TickFrequency="0.1" IsSnapToTickEnabled="True" />
                                 </StackPanel>
                                 <StackPanel>
@@ -216,6 +216,72 @@
                                             TickFrequency="0.1" IsSnapToTickEnabled="True" />
                                 </StackPanel>
                                 <CheckBox x:Name="AutoMaskBox" Content="自动掩码（保护人脸与皮肤）" />
+                                <Separator Margin="0,2" />
+                                <StackPanel>
+                                    <TextBlock Classes="FieldLabel" Text="第二遍 · NR 模型预设" />
+                                    <ComboBox x:Name="SecondPresetBox" SelectedIndex="0" HorizontalAlignment="Stretch"
+                                              AutomationProperties.Name="第二遍 NR 模型预设">
+                                        <ComboBoxItem Content="关闭 · 仅处理一遍" />
+                                        <ComboBoxItem Content="A · 旧模型" />
+                                        <ComboBoxItem Content="B · 轻量模型" />
+                                    </ComboBox>
+                                    <TextBlock Classes="Caption" Margin="0,4,0,0" TextWrapping="Wrap"
+                                               Text="第二遍处理第一遍的输出，有独立的时序历史，会增加耗时和显存占用。" />
+                                </StackPanel>
+                                <StackPanel x:Name="SecondSettings" IsVisible="False" Spacing="6">
+                                    <ComboBox x:Name="SecondStyleBox" SelectedIndex="0" HorizontalAlignment="Stretch"
+                                              AutomationProperties.Name="第二遍风格">
+                                        <ComboBoxItem Content="Default · 默认" />
+                                        <ComboBoxItem Content="Natural · 自然" />
+                                        <ComboBoxItem Content="Cinema · 电影" />
+                                    </ComboBox>
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                        <TextBlock Text="模型强度" VerticalAlignment="Center" />
+                                        <Slider Grid.Column="1" x:Name="SecondIntensitySlider" Minimum="0" Maximum="1" Value="1.0"
+                                                TickFrequency="0.1" IsSnapToTickEnabled="True" AutomationProperties.Name="第二遍模型强度" />
+                                        <TextBlock Grid.Column="2" x:Name="SecondIntensityValue" Text="1.0×" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                        <TextBlock Text="局部色调" VerticalAlignment="Center" />
+                                        <Slider Grid.Column="1" x:Name="SecondToneSlider" Minimum="0" Maximum="5" Value="1.0"
+                                                TickFrequency="0.1" IsSnapToTickEnabled="True" AutomationProperties.Name="第二遍局部色调" />
+                                        <TextBlock Grid.Column="2" x:Name="SecondToneValue" Text="1.0×" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                        <TextBlock Text="局部结构" VerticalAlignment="Center" />
+                                        <Slider Grid.Column="1" x:Name="SecondStructureSlider" Minimum="0" Maximum="5" Value="1.0"
+                                                TickFrequency="0.1" IsSnapToTickEnabled="True" AutomationProperties.Name="第二遍局部结构" />
+                                        <TextBlock Grid.Column="2" x:Name="SecondStructureValue" Text="1.0×" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                                        <TextBlock Text="皮肤结构" VerticalAlignment="Center" />
+                                        <Slider Grid.Column="1" x:Name="SecondSkinSlider" Minimum="0" Maximum="5" Value="0.5"
+                                                TickFrequency="0.1" IsSnapToTickEnabled="True" AutomationProperties.Name="第二遍皮肤结构" />
+                                        <TextBlock Grid.Column="2" x:Name="SecondSkinValue" Text="0.5×" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <CheckBox x:Name="SecondMaskBox" Content="第二遍自动掩码" />
+                                </StackPanel>
+                                <StackPanel x:Name="WeightsSettings" Spacing="4">
+                                    <TextBlock Classes="FieldLabel" Text="B 模型权重" />
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <ComboBox x:Name="WeightsBox" HorizontalAlignment="Stretch" MinWidth="0"
+                                                  AutomationProperties.Name="B 模型权重" />
+                                        <Button Grid.Column="1" Content="选择文件" Click="BrowseWeights_Click"
+                                                AutomationProperties.Name="选择 B 模型差分权重文件" />
+                                    </Grid>
+                                    <TextBlock Classes="Caption" TextWrapping="Wrap"
+                                               Text="适用于 310.9.16 的 B 或自动预设。两遍共用所选 .diff，A 始终使用内置权重。" />
+                                </StackPanel>
+                                <StackPanel>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Classes="FieldLabel" Text="输出增强" />
+                                        <TextBlock x:Name="OutputGainValue" Grid.Column="1" Text="1.0×" FontWeight="SemiBold" />
+                                    </Grid>
+                                    <Slider x:Name="OutputGainSlider" Minimum="0" Maximum="2" Value="1"
+                                            TickFrequency="0.1" IsSnapToTickEnabled="True" AutomationProperties.Name="NR 输出增强" />
+                                    <TextBlock Classes="Caption" TextWrapping="Wrap"
+                                               Text="1× 保留模型结果，超过 1× 放大与原图的差异。建议从 1.2× 试起，过高可能出现光晕。" />
+                                </StackPanel>
                             </StackPanel>
                         </StackPanel>
                     </Border>

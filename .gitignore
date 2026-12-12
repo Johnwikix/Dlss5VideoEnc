@@ -21,6 +21,8 @@ runtime/*.log
 runtime/*.pdb
 mods/*.dll
 mods/**/*.dll
+mods/nr_weights/
+runtime/nr_weights/
 
 # Local SDK checkout (headers/libs are downloaded separately for native builds)
 third_party/

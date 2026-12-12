@@ -22,6 +22,7 @@ var tests = new (string Name, Action Run)[]
     ("NR runtime migration rejects the same source and target", NrMigrationTests.SameDirectoryIsRejected),
     ("NR model presets parse aliases and reject invalid choices", NrPresetTests.Options),
     ("NR defaults migrate once to A and preserve later Auto/B selections", NrPresetTests.SettingsDefaults),
+    ("NR pass arguments, settings and weight discovery", NrPassTests.Options),
     ("GPU series detection maps consumer device IDs and RTX folder tokens", NrGpuAutoSelectTests.SeriesMapping),
     ("Auto NR selection picks the lowest version supporting the GPU series", NrGpuAutoSelectTests.AutoSelection),
     ("Identity output scaling keeps GPU paths without changing real resize/crop requests", OutputScaleTests.Identity),
@@ -57,6 +58,14 @@ Console.WriteLine($"{tests.Length} regression checks passed.");
 var decodeCounts = Array.IndexOf(args, "--decode-counts");
 if (decodeCounts >= 0) await DecoderFrameCountTests.RunAsync(decodeCounts + 1 < args.Length && !args[decodeCounts + 1].StartsWith("--") ? args[decodeCounts + 1] : null);
 var nrPresets = Array.IndexOf(args, "--nr-presets");
+var nrPasses = Array.IndexOf(args, "--nr-passes");
+if (nrPasses >= 0)
+{
+    if (nrPasses + 2 >= args.Length)
+        throw new ArgumentException("--nr-passes 需要至少 12 帧的视频和 B 模型 .diff 文件。");
+    await NrPassTests.Run(args[nrPasses + 1], args[nrPasses + 2]);
+    NativeQueueParity(dual: true);
+}
 if (nrPresets >= 0) NrPresetTests.Native(args[nrPresets + 1], args[nrPresets + 2]);
 var nrVersions = Array.IndexOf(args, "--nr-versions");
 if (nrVersions >= 0) NrRuntimeCatalogTests.Switch(args[nrVersions + 1]);
@@ -585,7 +594,11 @@ static async Task PipelineIntegration(string input)
             .WaitAsync(TimeSpan.FromSeconds(30));
         throw new Exception("Failed encoder was not reported.");
     }
-    catch (Exception error) when (error is IOException or InvalidOperationException) { }
+    catch (NotSupportedException error) when (error.Message.Contains("missing_encoder_for_regression")) { }
+    if (File.Exists(invalidOutput))
+    {
+        using var check = File.Open(invalidOutput, FileMode.Open, FileAccess.Write, FileShare.None);
+    }
     Console.WriteLine("PASS Pipeline encoder failure cleans up all stages");
 }
 
@@ -929,7 +942,7 @@ static unsafe void NativeHistorySwitch()
     Console.WriteLine("PASS Native continuous-history switch resets each frame and survives option updates");
 }
 
-static unsafe void NativeQueueParity()
+static unsafe void NativeQueueParity(bool dual = false)
 {
     const int width = 512, height = 288, count = 12;
     var root = Path.Combine(Environment.CurrentDirectory, ".qa", "performance");
@@ -950,7 +963,11 @@ static unsafe void NativeQueueParity()
                         for (var value = 0; value < rgba.Length; value++) ((Half*)data)[value] = (Half)(rgba[value] / 255f);
                 expected[index] = new byte[inputs[index].Length];
             }
-            var options = new DlssNrOptions { ContinuousHistory = history };
+            var options = new DlssNrOptions
+            {
+                ContinuousHistory = history,
+                SecondPass = dual ? new NrPassOptions() : null, OutputGain = dual ? 1.3f : 1,
+            };
             using (var host = DlssNrHost.Create(DemoPaths.HostDllPath, DemoPaths.RuntimeDllPath,
                 Path.Combine(root, "queue-sync.log"), width, height, options, hdr, hdr ? "smpte2084" : ""))
             {

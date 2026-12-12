@@ -18,6 +18,10 @@ public sealed class AppSettings
     /// <summary>Catalog path ID；空 = 「自动」策略（环境变量 → mods → 设置页目录 → 内置 runtime）。</summary>
     public string NrRuntimeId { get; set; } = "";
     public int DlssNrPreset { get; set; } = 1;
+    public string NrWeightsB { get; set; } = "";
+    public double NrOutputGain { get; set; } = 1;
+    public bool EnableNrSecondPass { get; set; }
+    public Core.NrPassOptions NrSecondPass { get; set; } = new();
     /// <summary>Distinguishes the old automatic default from future explicit Auto selections.</summary>
     public int NrPresetSettingsVersion { get; set; }
     public int DlssStyle { get; set; }
