@@ -99,6 +99,12 @@ if (-not $SkipStage) {
 if (-not (Test-Path -LiteralPath (Join-Path $payloadDir $executableName) -PathType Leaf)) {
     throw "负载不完整，缺少 $executableName：$payloadDir`n请先运行 tools\package.ps1 或去掉 -SkipStage。"
 }
+# -SkipStage may point at a payload built before the community weights were included.
+. (Join-Path $PSScriptRoot 'nr-weights.ps1')
+Get-VerifiedNrWeightFiles (Join-Path $payloadDir 'runtime\nr_weights') | Out-Null
+if (-not (Test-Path -LiteralPath (Join-Path $payloadDir 'licenses\OptiScaler-F5-NR-Weights-NOTICE.txt') -PathType Leaf)) {
+    throw '发布负载缺少社区权重署名说明，请先重新运行 tools\package.ps1。'
+}
 
 # 2. 组装 MakeAppx 布局。负载放在以入口工程命名的子目录，与清单 Executable 对齐。
 if (Test-Path -LiteralPath $layoutDir -PathType Container) {

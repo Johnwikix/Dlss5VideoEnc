@@ -158,7 +158,7 @@ public partial class WorkbenchView : UserControl
         target.EnableNr = EnableNrBox.IsChecked == true;
         target.NrRuntimeId = (NrRuntimeBox.SelectedItem as NrRuntimeInfo)?.Id ?? "";
         target.DlssNrPreset = NrPresetBox.SelectedIndex;
-        target.NrWeightsB = SelectedWeights;
+        target.NrWeightsB = NrWeightFile.ToSettingsId(SelectedWeights, DemoPaths.RuntimeDir);
         target.EnableNrSecondPass = SecondPresetBox.SelectedIndex > 0;
         target.NrSecondPass = CollectSecondPass();
         target.NrOutputGain = OutputGainSlider.Value;
@@ -299,7 +299,8 @@ public partial class WorkbenchView : UserControl
         }
         NrRuntimeBox.ItemsSource = entries;
         NrRuntimeBox.SelectedItem = selected;
-        RefreshWeights((WeightsBox.SelectedItem as NrWeightFile)?.FilePath ?? _session?.Settings.NrWeightsB);
+        RefreshWeights((WeightsBox.SelectedItem as NrWeightFile)?.FilePath ??
+            NrWeightFile.ResolveSettingsId(_session?.Settings.NrWeightsB, DemoPaths.RuntimeDir));
         UpdateProcessingOrderHint();
     }
 

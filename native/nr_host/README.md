@@ -23,7 +23,9 @@ It validates the resource size and base CRC32, decompresses the byte differences
 with LZMS and verifies the reconstructed CRC32. Only the process-private copy
 of the read-only `WEIGHTS_CC_SMALL_FP8` data resource changes. Shutdown restores
 it before unloading the runtime. Both B passes use the same weights. A failed
-selection aborts session creation. Obtain trusted weight sets separately.
+selection aborts session creation. The ZIP and MSIX packages include the
+unmodified StrongB and RealPhoto differences under `runtime/nr_weights`
+for non-commercial use. See the [upstream credits](../../docs/licenses/OptiScaler-F5-NR-Weights-NOTICE.txt).
 
 An extra texture per in-flight slot is allocated only for two passes or non-unit
 gain. `output_gain.h` scales the final correction against the original input

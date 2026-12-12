@@ -270,7 +270,7 @@
                                                 AutomationProperties.Name="选择 B 模型差分权重文件" />
                                     </Grid>
                                     <TextBlock Classes="Caption" TextWrapping="Wrap"
-                                               Text="适用于 310.9.16 的 B 或自动预设。两遍共用所选 .diff，A 始终使用内置权重。" />
+                                               Text="310.9.16 的 B 或自动预设共用所选权重，A 使用内置权重。随包的 StrongB 和 RealPhoto 仅限非商业用途。" />
                                 </StackPanel>
                                 <StackPanel>
                                     <Grid ColumnDefinitions="*,Auto">

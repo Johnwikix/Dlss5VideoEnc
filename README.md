@@ -105,7 +105,8 @@ SDR 源选择「强制 HDR10 / PQ」后使用 NVIDIA 驱动 RTX Video HDR 做真
 
 默认使用 **A 单遍、内置权重、输出增强 1×**。设置在下次启动队列时生效。源码构建请先运行 `native\build-host.bat` 更新 `runtime\dlssnr_host_v2.dll`。旧宿主可继续使用默认路径。
 
-- **B 模型权重** 适用于 310.9.16 的 B 和自动预设。可从 [OptiScaler-F5 v0.1.42](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42) 单独获取 `Optional-Model-Weights.zip`，将其中的 `nr_weights` 解压到 `mods`、`runtime` 或设置页指定的 NR 目录。工作台会查找 `nr_weights/<名称>/WEIGHTS_CC_SMALL_FP8.*.diff`，也可手动选择文件。设置保存文件路径。可先试 StrongB-FF7R-1250，RealPhoto-R7-EMA500 仅限非商业用途。发布包不含这些权重。
+- **B 模型权重** 在便携 ZIP 和 MSIX 中随附 StrongB-FF7R-1250 和 RealPhoto-R7-EMA500。选用 310.9.16 的 B 或自动预设，即可在「B 模型权重」下拉框直接选择。两套权重均仅限非商业用途，详见 [OptiScaler-F5 v0.1.42 发布说明](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42)。原始说明和校验清单位于包内 `runtime/nr_weights`，署名见 `licenses/OptiScaler-F5-NR-Weights-NOTICE.txt`。
+- 随包权重按相对路径保存，便携目录移动或 MSIX 升级后会从当前运行库目录加载。外部文件继续保存绝对路径。还可在 `mods` 或设置页指定的 NR 目录中添加 `nr_weights/<名称>/WEIGHTS_CC_SMALL_FP8.*.diff`，也可手动选择文件。
 - 各遍的 B 共用同一组差分，A 始终使用内置权重。宿主仅在进程内加载 NRWD v1，核对长度、基础模型和合成结果的 CRC32，保留磁盘上的原始 DLL。文件缺失、损坏或不匹配会报错。仅使用 A 时工作台忽略已保存的 B 权重，命令行显式指定无效组合会报错。
 - **第二遍** 可选关闭、A 或 B。第二遍处理同一帧第一遍的输出，两遍使用独立的 NGX 历史，切镜时一同重置。第二遍可单独设置风格、模型强度、色调、结构、皮肤结构和自动掩码，会增加耗时和显存占用。
 - **输出增强** 在两遍结束后、视频时序稳定前，按原始 NR 输入与最终结果的差值在 GPU 上调整。0× 保留 NR 输入，1× 保留模型结果，1–2× 放大变化并限制额外增量。过强可能加重边缘光晕或色偏，建议先试 1.2×。
@@ -228,6 +229,8 @@ dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 output-hdr.mp4 --
 
 ### 运行库与模型准备
 
+打包前从 [OptiScaler-F5 v0.1.42](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42) 获取 `Optional-Model-Weights.zip`（SHA-256 `4e3fa7258767ba786345cc7d254ca9cdf3f42c873a00db09e20d4eeffbeeb8ec`），将完整的 `nr_weights` 文件夹解压到仓库的 `mods` 下，保留原说明和校验清单。也可放在 `runtime` 下，打包脚本优先使用带原清单的 `runtime/nr_weights`。这些文件按现有忽略规则留在本地。
+
 ```powershell
 # 固定版本 FFmpeg EXE 与 DLL，放入 runtime 根目录（也可用 -ArchivePath 指定已下载的 ZIP）
 .\tools\prepare-ffmpeg.ps1
@@ -284,13 +287,13 @@ pwsh -NoProfile -File .\tools\package-msix.ps1 -FfmpegDirectory G:\Tool\ffmpeg\b
 pwsh -NoProfile -File .\tools\package-msix.ps1 -FfmpegDirectory G:\Tool\ffmpeg\bin -CreateTestCertificate
 ```
 
-`package.ps1` 输出位于 `dist\` 的时间戳目录，每次生成自带运行时的 `win-x64` 发布目录和 ZIP；已为 `win-x64` 还原过依赖可追加 `-NoRestore`。脚本要求 FFmpeg 提供 `fruc_vulkan`，并校验 RIFE 模型哈希、FFmpeg 共享库唯一性及许可证文件。MSIX 产物为 `dist\Dlss5VideoEnc_<版本>_x64.msix`，布局与负载位于 `artifacts\msix\`；`-SkipStage` 复用上次 payload、`-PayloadDirectory <dir>` 改用其它已舞台化负载、`-MakeAppx` 手工指定工具路径。
+`package.ps1` 输出位于 `dist\` 的时间戳目录，每次生成自带运行时的 `win-x64` 发布目录和 ZIP；已为 `win-x64` 还原过依赖可追加 `-NoRestore`。脚本要求 FFmpeg 提供 `fruc_vulkan`，并校验 RIFE 模型哈希、FFmpeg 共享库唯一性及许可证文件。`tools/nr-weights.ps1` 固定校验两套社区差分、原始说明和校验清单的 SHA-256。打包只复制这四个权重相关文件和署名说明，缺失或校验失败会停止打包。MSIX 产物为 `dist\Dlss5VideoEnc_<版本>_x64.msix`，布局与负载位于 `artifacts\msix\`；`-SkipStage` 复用上次 payload、`-PayloadDirectory <dir>` 改用其它已舞台化负载、`-MakeAppx` 手工指定工具路径。
 
 VS 内打包：打开 `Dlss5VideoEnc.sln`，活动配置选 `Release|x64`（或 `Debug|x64`），右键 `packaging/Dlss5VideoEnc.Msix` → 生成 → 部署；设为启动项目可直接 F5。解决方案已为该工程同时配置 `Build.0` 与 `Deploy.0`。VS 构建时 `StageMsixPayload` 调用 `tools\package.ps1` **清空并重建** `artifacts\msix\payload`，执行 self-contained publish 后复制 `runtime\`、FFmpeg 与许可证，因此每次生成都带最新代码；默认使用系统自带 Windows PowerShell 5.1，不依赖 PATH 中的 `pwsh`。本机没有带 `fruc_vulkan` 的定制 FFmpeg 时，VS 部署放宽校验并给出警告（仅供本地调试，补帧不可用）；正式出包请指定 `-p:MsixFfmpegDirectory=<定制FFmpeg目录>` 或 `-p:MsixRequireFrucVulkan=true`。
 
 可用 MSBuild 属性：`-p:SkipMsixPayloadStage=true`、`-p:MsixFfmpegDirectory=<dir>`、`-p:MsixRequireFrucVulkan=true`、`-p:MsixPowerShell=pwsh`、`-p:MsixEntryPayloadPrefix=<dir>`。签名要求清单 `Publisher` 为 `CN=CF259542-70C0-4852-9523-066A80212473` 且证书 Subject 完全一致；`PackageCertificateThumbprint` 是本机证书指纹，换机器需在 VS「创建应用程序包」向导重新选择（或 `-p:PackageCertificateThumbprint=<指纹>` 覆盖）。`GenerateTemporaryStoreCertificate` 已置为 `false`，避免每次打包往 `Cert:\CurrentUser\My` 追加一次性证书。
 
-> ⚠️ **已知边界**：MSIX 含全部 NVIDIA 运行库与 RIFE 模型，完整发布负载约 1.5 GB，压缩后 MSIX 约 1 GB 量级；正常包约 281 个条目。第三方组件的许可条款仍以 `docs\licenses\` 与 `runtime\LICENSE.txt` 为准。
+> ⚠️ **已知边界**：MSIX 含全部 NVIDIA 运行库与 RIFE 模型，完整发布负载约 1.5 GB，压缩后 MSIX 约 1 GB 量级；包内还包含约 40.9 MiB 的两套社区差分权重。第三方组件的许可条款仍以 `docs\licenses\` 与 `runtime\LICENSE.txt` 为准。
 
 ### 打包排错
 
@@ -327,6 +330,7 @@ VS 内打包：打开 `Dlss5VideoEnc.sln`，活动配置选 `Release|x64`（或 
 | NVIDIA RTX Video SDK 1.1 | RTX Video 超分与驱动 TrueHDR（可选，头文件 / 库本地检出） | 见 `docs\licenses\NVIDIA_RTX_Video_SDK_License.pdf` |
 | NVIDIA Optical Flow API / NVOFA / CUDA / NVDEC / NVENC | 运动向量、GPU 时序处理、硬件解码与编码 | NVIDIA 条款，见 `docs\licenses\NVIDIA-Optical-Flow-Headers-LICENSE.txt` |
 | [RIFE 4.25](https://github.com/hzwer/Practical-RIFE) | Lite / Full 补帧 ONNX 模型（按需下载并校验） | MIT，见 `docs\licenses\RIFE-MIT-LICENSE.txt` |
+| [OptiScaler-F5 v0.1.42](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42) | StrongB 和 RealPhoto 社区 B 差分权重 | 仅限非商业用途，见 [来源与署名](docs/licenses/OptiScaler-F5-NR-Weights-NOTICE.txt) |
 | NVIDIA DLSS NR 运行库与社区补丁版 | 降噪模型与 `nvngx_dlssnr.dll`（本地放置，不入库） | NVIDIA / 各自发布条款 |
 | [little-fancy-tool-ava](https://github.com/Johnwikix/LittleFancyToolAva) | NVDEC 混合处理与 `fruc_vulkan` 光流后端的参考实现 | — |
 | [Magpie](https://github.com/SAOG0721/Magpie) | DLSS NR 时序稳定思路参考 | — |

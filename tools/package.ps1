@@ -15,6 +15,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'nr-weights.ps1')
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $repoRoot 'src\Dlss5Demo.App\Dlss5Demo.App.csproj'
 $runtimeSource = Join-Path $repoRoot 'runtime'
@@ -105,6 +106,14 @@ $nvidiaLicense = Join-Path $repoRoot 'docs\licenses\NVIDIA_RTX_Video_SDK_License
 Assert-File $nvidiaLicense
 $opticalFlowLicense = Join-Path $repoRoot 'docs\licenses\NVIDIA-Optical-Flow-Headers-LICENSE.txt'
 Assert-File $opticalFlowLicense
+$weightsNotice = Join-Path $repoRoot 'docs\licenses\OptiScaler-F5-NR-Weights-NOTICE.txt'
+Assert-File $weightsNotice
+$weightsSource = Join-Path $runtimeSource 'nr_weights'
+if (-not (Test-Path -LiteralPath (Join-Path $weightsSource 'Model-Weights-SHA256SUMS.txt') -PathType Leaf)) {
+    $weightsSource = Join-Path $repoRoot 'mods\nr_weights'
+}
+# Check the complete set before clearing any reusable MSIX payload.
+$weightsFiles = @(Get-VerifiedNrWeightFiles $weightsSource)
 
 # Resolve FFmpeg before creating output. Explicit paths take precedence over PATH.
 if ([string]::IsNullOrWhiteSpace($FfmpegDirectory)) {
@@ -187,6 +196,13 @@ foreach ($name in $nativeNames) {
 }
 foreach ($name in $rifeNames) { Copy-Item -LiteralPath (Join-Path $runtimeSource $name) -Destination $runtimeDestination }
 Copy-Item -LiteralPath (Join-Path $repoRoot 'docs\licenses\RIFE-MIT-LICENSE.txt') -Destination $licenseDestination
+Copy-Item -LiteralPath $weightsNotice -Destination $licenseDestination
+$weightsDestination = Join-Path $runtimeDestination 'nr_weights'
+foreach ($relative in $weightsFiles) {
+    $destination = Join-Path $weightsDestination $relative
+    New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $weightsSource $relative) -Destination $destination
+}
 # Mirror every installed NR variant; no version/GPU-series list is compiled into the package.
 foreach ($dll in $nrVariants) {
     # Windows PowerShell 5.1 的 .NET Framework 没有 Path.GetRelativePath；
@@ -252,7 +268,8 @@ SDR NR 的光流前后处理和历史累积优先留在显存，使用 NVOFA 专
 SDR 强制 HDR10 使用驱动 RTX Video HDR 在 Vulkan 补帧后映射为 BT.2020/PQ 并进行 10-bit 编码；RIFE 保持 SDR，跳过该映射。HDR 源保留原路径。
 在「NR 版本」中选择发布包包含的 DLL。后续可将 nvngx_dlssnr.dll 放入 runtime\任意版本名称\，点击刷新即可选择，无需更新程序。目录名可标注适用显卡；DLL 必须匹配 RTX 代际。
 「NR 模型预设」默认 A 旧模型，可选自动和 B 轻量模型。随包的 310.9.16 中，A 保留旧模型效果，自动档使用 B。旧配置自动档首次升级迁移为 A；之后手选自动/B 仍可保存。预设下次开始队列时生效；CLI/autorun 使用 --nr-preset auto|a|b，未指定时使用 A。
-第二遍 NR 默认关闭，可独立选择 A 或 B。输出增强默认 1×。使用 B 或自动预设时，可选择与 310.9.16 匹配的 .diff 权重，社区权重需单独获取。
+第二遍 NR 默认关闭，可独立选择 A 或 B。输出增强默认 1×。310.9.16 的 B 或自动预设可在「B 模型权重」选择随包提供的 StrongB-FF7R-1250 或 RealPhoto-R7-EMA500，默认使用内置权重。
+两套社区权重仅限非商业用途。来源和署名见 licenses\OptiScaler-F5-NR-Weights-NOTICE.txt，原始说明与校验清单位于 runtime\nr_weights。
 「自动」保留 DLSS5_NR_RUNTIME_DLL、mods\nvngx_dlssnr.dll、DLSS5_GPU_SERIES 与默认 DLL 的原有优先级。明确选择的版本优先于自动策略。
 「打开目录」定位选中的源文件。输出保存在源文件同目录，队列项的「打开输出目录」在资源管理器中打开最近一次成功结果所在的文件夹。
 「重置已完成」将已结束项恢复为待处理。勾选「覆盖上次输出」后，重跑成功时替换同格式的上次结果；默认使用新文件名。

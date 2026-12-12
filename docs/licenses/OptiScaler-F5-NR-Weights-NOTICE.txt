@@ -1,0 +1,19 @@
+OptiScaler-F5 community weights for DLSS NR 310.9.16, Preset B
+
+StrongB-FF7R-1250 and RealPhoto-R7-EMA500 are for non-commercial use only.
+两套社区权重均仅限非商业用途。
+
+These files are distributed unchanged from janblade's OptiScaler-F5 v0.1.42 release.
+https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42
+Optional-Model-Weights.zip
+SHA-256  4e3fa7258767ba786345cc7d254ca9cdf3f42c873a00db09e20d4eeffbeeb8ec
+
+The original credits, descriptions and checksums are included in
+runtime/nr_weights/Model-Weights-README.txt and Model-Weights-SHA256SUMS.txt.
+The two .diff files contain changes to the B model and require a matching
+runtime. NVIDIA does not endorse or support these community weights.
+
+RealPhoto training used modified images from NVIDIA's Flickr-Faces-HQ
+(FFHQ) dataset. The dataset is licensed under CC BY-NC-SA 4.0.
+https://github.com/NVlabs/ffhq-dataset
+https://creativecommons.org/licenses/by-nc-sa/4.0/

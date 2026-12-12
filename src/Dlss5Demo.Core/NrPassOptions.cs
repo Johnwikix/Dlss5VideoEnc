@@ -4,7 +4,27 @@ namespace Dlss5Demo.Core;
 
 public sealed record NrWeightFile(string FilePath, string Label)
 {
+    private const string RuntimePrefix = "runtime/nr_weights/";
     public override string ToString() => Label;
+
+    // MSIX version changes and portable moves both change the installation directory.
+    public static string ToSettingsId(string path, string runtimeDirectory)
+    {
+        if (string.IsNullOrEmpty(path)) return "";
+        var prefix = Path.Combine(runtimeDirectory, "nr_weights") + Path.DirectorySeparatorChar;
+        return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            ? RuntimePrefix + path[prefix.Length..].Replace('\\', '/') : path;
+    }
+
+    public static string ResolveSettingsId(string? id, string runtimeDirectory)
+    {
+        if (string.IsNullOrEmpty(id)) return "";
+        if (!id.StartsWith(RuntimePrefix, StringComparison.OrdinalIgnoreCase)) return id;
+        var relative = id[RuntimePrefix.Length..];
+        if (relative.Contains('\\') || relative.Contains(':') ||
+            relative.Split('/').Any(part => part is "" or "." or "..")) return "";
+        return Path.Combine(runtimeDirectory, "nr_weights", relative.Replace('/', Path.DirectorySeparatorChar));
+    }
 
     public static IReadOnlyList<NrWeightFile> Discover(string? selected)
     {

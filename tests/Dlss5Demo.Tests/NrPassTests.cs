@@ -65,6 +65,26 @@ internal static class NrPassTests
             var choices = NrWeightFile.Discover([root.FullName, root.FullName], Path.Combine(root.FullName, "gone.diff"));
             Require(choices.Count == 3 && choices[0].FilePath == "" && choices.Any(w => w.Label == "test") &&
                 choices.Any(w => w.Label.Contains("已缺失")), "B-only discovery or missing path changed.");
+            var oldRuntime = Path.Combine(root.FullName, "v1", "runtime");
+            var newRuntime = Path.Combine(root.FullName, "v2", "runtime");
+            const string filename = "WEIGHTS_CC_SMALL_FP8.B363EDC9.diff";
+            foreach (var set in new[] { "StrongB-FF7R-1250", "RealPhoto-R7-EMA500" })
+            {
+                var oldPath = Path.Combine(oldRuntime, "nr_weights", set, filename);
+                var newPath = Path.Combine(newRuntime, "nr_weights", set, filename);
+                Directory.CreateDirectory(Path.GetDirectoryName(newPath)!);
+                File.WriteAllBytes(newPath, []);
+                var id = NrWeightFile.ToSettingsId(oldPath, oldRuntime);
+                Require(id == $"runtime/nr_weights/{set}/{filename}" &&
+                    NrWeightFile.ResolveSettingsId(id, newRuntime) == newPath,
+                    "A bundled weight selection did not follow the runtime on upgrade.");
+            }
+            Require(NrWeightFile.Discover([newRuntime], null).Count == 3, "Both packaged sets must be visible.");
+            Require(NrWeightFile.ToSettingsId(file, oldRuntime) == file &&
+                NrWeightFile.ResolveSettingsId(file, newRuntime) == file &&
+                NrWeightFile.ResolveSettingsId(null, newRuntime) == "" &&
+                NrWeightFile.ResolveSettingsId("runtime/nr_weights/../file.diff", newRuntime) == "",
+                "External, empty or invalid weight selection changed.");
         }
         finally { root.Delete(true); }
     }

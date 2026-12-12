@@ -105,7 +105,8 @@ The driver interface needs no RTX Video SDK but requires a TrueHDR-capable NVIDI
 
 The default is **one pass of A, built-in weights and 1× gain**. Changes apply to the next queue run. For source builds, run `native\build-host.bat` to update `runtime\dlssnr_host_v2.dll`. Older hosts can still run the default configuration.
 
-- **B model weights** work with B and Auto on 310.9.16. Get `Optional-Model-Weights.zip` separately from [OptiScaler-F5 v0.1.42](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42). Extract the included `nr_weights` folder under `mods`, `runtime` or the NR directory selected in Settings. The workbench scans for `nr_weights/<set>/WEIGHTS_CC_SMALL_FP8.*.diff` and can also open a file manually. Settings store its path. Try StrongB-FF7R-1250 first. RealPhoto-R7-EMA500 is for non-commercial use only. Neither set ships in the package.
+- **B model weights** include StrongB-FF7R-1250 and RealPhoto-R7-EMA500 in both the portable ZIP and MSIX. On 310.9.16, choose B or Auto and select a set in the B model weights dropdown. Both sets are for non-commercial use only, as specified in the [OptiScaler-F5 v0.1.42 release notes](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42). The package includes the original README and checksums under `runtime/nr_weights` and the credits in `licenses/OptiScaler-F5-NR-Weights-NOTICE.txt`.
+- The workbench stores bundled selections relative to the active runtime so they survive moving a portable folder or updating MSIX. External files keep their absolute paths. You can add `nr_weights/<set>/WEIGHTS_CC_SMALL_FP8.*.diff` under `mods` or the NR directory chosen in Settings, or select a file manually.
 - Both B passes share the selected weights. A always uses its built-in weights. The host loads NRWD v1 in memory and checks the length and CRC32 of both the base and reconstructed weights. The DLL on disk stays intact. Missing, damaged or incompatible files produce an error. With A only, the workbench ignores saved B weights and an explicit CLI weight argument produces an error.
 - **Second pass** accepts Off, A or B. The second NGX feature receives the first pass output for the same frame. Each has its own history and both reset on a scene cut. The second pass has independent style, intensity, tone, structure, skin and auto-mask controls. It costs extra GPU time and memory.
 - **Output gain** scales the difference between the original NR input and the final pass on the GPU before temporal stabilization. 0× keeps the NR input, 1× keeps the model result, and 1–2× adds a capped correction. Try 1.2× first and check edges for halos and color shifts.
@@ -215,6 +216,8 @@ From left to right: main window with the DLSS NR panel and live side-by-side pre
 
 ### Runtime & Model Preparation
 
+Before packaging, obtain `Optional-Model-Weights.zip` from [OptiScaler-F5 v0.1.42](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42) (SHA-256 `4e3fa7258767ba786345cc7d254ca9cdf3f42c873a00db09e20d4eeffbeeb8ec`). Extract the complete `nr_weights` directory under the repository's `mods` folder, including the original README and checksum list. The packager also accepts `runtime/nr_weights` and prefers it when it contains the upstream checksum list. The files stay outside Git.
+
 ```powershell
 # Pinned FFmpeg EXE and DLLs into the runtime root (or pass -ArchivePath for an already downloaded ZIP)
 .\tools\prepare-ffmpeg.ps1
@@ -271,13 +274,13 @@ pwsh -NoProfile -File .\tools\package-msix.ps1 -FfmpegDirectory G:\Tool\ffmpeg\b
 pwsh -NoProfile -File .\tools\package-msix.ps1 -FfmpegDirectory G:\Tool\ffmpeg\bin -CreateTestCertificate
 ```
 
-`package.ps1` writes a timestamped folder under `dist\` containing a self-contained `win-x64` release and a ZIP; add `-NoRestore` if `win-x64` dependencies were already restored. It requires the `fruc_vulkan` filter and verifies RIFE model hashes, FFmpeg shared-library uniqueness and license files. The MSIX artifact is `dist\Dlss5VideoEnc_<version>_x64.msix`, with layout and payload under `artifacts\msix\`; `-SkipStage` reuses the previous payload, `-PayloadDirectory <dir>` points at another staged payload, and `-MakeAppx` overrides the tool path.
+`package.ps1` writes a timestamped folder under `dist\` containing a self-contained `win-x64` release and a ZIP; add `-NoRestore` if `win-x64` dependencies were already restored. It requires the `fruc_vulkan` filter and verifies RIFE model hashes, FFmpeg shared-library uniqueness and license files. `tools/nr-weights.ps1` verifies pinned SHA-256 hashes for both community weight files, the original README and the checksum list. Packaging copies only those four files and the attribution notice for the weights. Missing files or hash mismatches stop packaging. The MSIX artifact is `dist\Dlss5VideoEnc_<version>_x64.msix`, with layout and payload under `artifacts\msix\`; `-SkipStage` reuses the previous payload, `-PayloadDirectory <dir>` points at another staged payload, and `-MakeAppx` overrides the tool path.
 
 Packaging in VS: open `Dlss5VideoEnc.sln`, select `Release|x64` (or `Debug|x64`), right-click `packaging/Dlss5VideoEnc.Msix` → Build → Deploy; setting it as the startup project enables F5. The solution configures both `Build.0` and `Deploy.0` for this project. During a VS build, `StageMsixPayload` calls `tools\package.ps1` to **clear and rebuild** `artifacts\msix\payload`, runs a self-contained publish, and copies `runtime\`, FFmpeg and licenses, so every build carries the latest code. It uses the system's Windows PowerShell 5.1 by default and does not depend on `pwsh` in PATH. Without a custom `fruc_vulkan` FFmpeg, VS deployment relaxes that check with a warning (local debugging only — interpolation is unavailable); for official packages pass `-p:MsixFfmpegDirectory=<custom FFmpeg folder>` or `-p:MsixRequireFrucVulkan=true`.
 
 Available MSBuild properties: `-p:SkipMsixPayloadStage=true`, `-p:MsixFfmpegDirectory=<dir>`, `-p:MsixRequireFrucVulkan=true`, `-p:MsixPowerShell=pwsh`, `-p:MsixEntryPayloadPrefix=<dir>`. Signing requires the manifest `Publisher` `CN=CF259542-70C0-4852-9523-066A80212473` to match the certificate Subject exactly. `PackageCertificateThumbprint` is a machine-local thumbprint; on another machine reselect the certificate in VS's "Create App Packages" wizard (or override with `-p:PackageCertificateThumbprint=<thumbprint>`). `GenerateTemporaryStoreCertificate` is set to `false` so packaging no longer appends one-off certificates to `Cert:\CurrentUser\My`.
 
-> ⚠️ **Known limits**: an MSIX carries every NVIDIA runtime and the RIFE models, so the full staged payload is about 1.5 GB and the compressed MSIX about 1 GB; a normal package has roughly 281 entries. Third-party license terms are governed by `docs\licenses\` and `runtime\LICENSE.txt`.
+> ⚠️ **Known limits**: an MSIX carries every NVIDIA runtime and the RIFE models, so the full staged payload is about 1.5 GB and the compressed MSIX about 1 GB. The two community weight sets total about 40.9 MiB. Third-party license terms are governed by `docs\licenses\` and `runtime\LICENSE.txt`.
 
 ### Packaging Troubleshooting
 
@@ -314,6 +317,7 @@ Available MSBuild properties: `-p:SkipMsixPayloadStage=true`, `-p:MsixFfmpegDire
 | NVIDIA RTX Video SDK 1.1 | RTX Video super resolution and driver TrueHDR (optional, headers / libs checked out locally) | See `docs\licenses\NVIDIA_RTX_Video_SDK_License.pdf` |
 | NVIDIA Optical Flow API / NVOFA / CUDA / NVDEC / NVENC | Motion vectors, GPU temporal processing, hardware decode and encode | NVIDIA terms; see `docs\licenses\NVIDIA-Optical-Flow-Headers-LICENSE.txt` |
 | [RIFE 4.25](https://github.com/hzwer/Practical-RIFE) | Lite / Full interpolation ONNX models (downloaded on demand and verified) | MIT, see `docs\licenses\RIFE-MIT-LICENSE.txt` |
+| [OptiScaler-F5 v0.1.42](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42) | StrongB and RealPhoto community differences for Preset B | Non-commercial use only, see [credits](docs/licenses/OptiScaler-F5-NR-Weights-NOTICE.txt) |
 | NVIDIA DLSS NR runtimes & community patches | Denoising models and `nvngx_dlssnr.dll` (placed locally, not tracked) | NVIDIA / respective distribution terms |
 | [little-fancy-tool-ava](https://github.com/Johnwikix/LittleFancyToolAva) | Reference implementation for hybrid NVDEC and the `fruc_vulkan` backend | — |
 | [Magpie](https://github.com/SAOG0721/Magpie) | Reference for DLSS NR temporal stabilization | — |
