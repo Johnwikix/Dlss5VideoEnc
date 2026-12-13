@@ -11,6 +11,9 @@ if (detectOnly >= 0)
         Console.WriteLine($"Adapter: {adapter.Description} device=0x{adapter.DeviceId:X4} vram={adapter.DedicatedVideoMemory / (1024 * 1024)}MiB");
     Console.WriteLine($"Detected RTX series: {NrGpuAutoSelect.DetectSeries()?.ToString() ?? "unknown"}");
     Console.WriteLine($"Auto runtime: {DemoPaths.RuntimeDllPath}");
+    PipelineLog.Sink = Console.WriteLine;
+    var capabilities = VideoCapabilities.Detect(verifyProviders: true);
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(capabilities));
     return;
 }
 
@@ -23,6 +26,7 @@ var tests = new (string Name, Action Run)[]
     ("NR model presets parse aliases and reject invalid choices", NrPresetTests.Options),
     ("NR defaults migrate once to A and preserve later Auto/B selections", NrPresetTests.SettingsDefaults),
     ("NR pass arguments, settings and weight discovery", NrPassTests.Options),
+    ("GPU vendor, per-codec support and CPU fallback", VideoCapabilityTests.Availability),
     ("GPU series detection maps consumer device IDs and RTX folder tokens", NrGpuAutoSelectTests.SeriesMapping),
     ("Auto NR selection picks the lowest version supporting the GPU series", NrGpuAutoSelectTests.AutoSelection),
     ("Identity output scaling keeps GPU paths without changing real resize/crop requests", OutputScaleTests.Identity),
@@ -56,6 +60,7 @@ foreach (var test in tests)
 }
 Console.WriteLine($"{tests.Length} regression checks passed.");
 if (args.Contains("--cancel-output")) await DecoderFrameCountTests.CancelOutputAsync();
+if (args.Contains("--vsr-effect")) VsrEffectTests.Run();
 var decodeCounts = Array.IndexOf(args, "--decode-counts");
 if (decodeCounts >= 0) await DecoderFrameCountTests.RunAsync(decodeCounts + 1 < args.Length && !args[decodeCounts + 1].StartsWith("--") ? args[decodeCounts + 1] : null);
 var nrPresets = Array.IndexOf(args, "--nr-presets");

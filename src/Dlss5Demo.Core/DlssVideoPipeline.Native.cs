@@ -92,11 +92,19 @@ public static unsafe partial class DlssVideoPipeline
     {
         var encoder = EncoderName(options);
         if (encoder == "gif") return "pal8";
-        var hdrFormat = !mappedHdr || encoder.EndsWith("_nvenc", StringComparison.Ordinal)
-            || encoder.EndsWith("_qsv", StringComparison.Ordinal) || encoder.EndsWith("_amf", StringComparison.Ordinal)
-            ? "p010le" : "yuv420p10le";
-        return hdr && options.Video.VideoCodec != VideoCodec.H264 ? hdrFormat : "yuv420p";
+        // The mapper consumes SDR, so hdr alone misses its 10-bit output.
+        if ((hdr || mappedHdr) && options.Video.VideoCodec is VideoCodec.H265 or VideoCodec.Av1 or VideoCodec.Vp9)
+            return HdrEncoderFormat(encoder);
+        return SdrEncoderFormat(encoder);
     }
+
+    internal static string HdrEncoderFormat(string encoder) =>
+        encoder.EndsWith("_nvenc", StringComparison.Ordinal) || encoder.EndsWith("_qsv", StringComparison.Ordinal)
+            || encoder.EndsWith("_amf", StringComparison.Ordinal) ? "p010le" : "yuv420p10le";
+
+    internal static string SdrEncoderFormat(string encoder) =>
+        encoder.EndsWith("_qsv", StringComparison.Ordinal) || encoder.EndsWith("_amf", StringComparison.Ordinal)
+            ? "nv12" : "yuv420p";
 
     private static AVFilterContext* CreateBufferSource(AVFilterGraph* graph, int width, int height,
         AVPixelFormat format, AVRational timeBase, AVRational frameRate)

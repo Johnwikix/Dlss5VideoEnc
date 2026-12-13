@@ -73,9 +73,12 @@ public partial class WorkbenchView : UserControl
         NrRuntimeBox.SelectionChanged += (_, _) => UpdateProcessingOrderHint();
         MotionGuidanceBox.PropertyChanged += (_, change) =>
         {
-            if (change.Property.Name == nameof(CheckBox.IsChecked)) FineMotionBox.IsEnabled = MotionGuidanceBox.IsChecked == true;
+            if (change.Property.Name == nameof(CheckBox.IsChecked))
+                FineMotionBox.IsEnabled = _capabilities?.FineFlow == true && MotionGuidanceBox.IsChecked == true;
         };
         InterpolationBackendBox.SelectionChanged += (_, _) => UpdateProcessingOrderHint();
+        foreach (var box in new[] { CodecBox, ContainerBox, HardwareBox, RateControlBox })
+            box.SelectionChanged += (_, _) => UpdateEncodingAvailability();
         HdrBox.SelectionChanged += (_, _) => UpdateProcessingOrderHint();
         SuperResolutionBox.SelectionChanged += (_, _) => UpdateProcessingOrderHint();
         EnableInterpolationBox.PropertyChanged += (_, change) =>
@@ -94,15 +97,21 @@ public partial class WorkbenchView : UserControl
         AttachValueLabel(LocalToneSlider, LocalToneValue);
         AttachValueLabel(LocalStructSlider, LocalStructValue);
         AttachValueLabel(SkinSlider, SkinValue);
-        AttachValueLabel(SecondIntensitySlider, SecondIntensityValue);
-        AttachValueLabel(SecondToneSlider, SecondToneValue);
-        AttachValueLabel(SecondStructureSlider, SecondStructureValue);
-        AttachValueLabel(SecondSkinSlider, SecondSkinValue);
         AttachValueLabel(OutputGainSlider, OutputGainValue);
-        NrPresetBox.SelectionChanged += (_, _) => UpdatePassControls();
-        SecondPresetBox.SelectionChanged += (_, _) => UpdatePassControls();
+        PassBox.SelectionChanged += (_, _) =>
+        {
+            if (_loadingPass || PassBox.SelectedIndex < 0) return;
+            SaveEditedPass();
+            ShowPass(PassBox.SelectedIndex);
+        };
+        NrPresetBox.SelectionChanged += (_, _) =>
+        {
+            if (_loadingPass || NrPresetBox.SelectedIndex < 0) return;
+            SaveEditedPass();
+            RefreshPassList(_editingPass);
+        };
         WeightsBox.SelectionChanged += (_, _) => ToolTip.SetTip(WeightsBox, SelectedWeights);
-        UpdatePassControls();
+        RefreshPassList(0);
         QualitySlider.PropertyChanged += (_, args) =>
         {
             if (args.Property.Name == nameof(Slider.Value)) QualityValue.Text = ((int)QualitySlider.Value).ToString(CultureInfo.InvariantCulture);
@@ -121,15 +130,10 @@ public partial class WorkbenchView : UserControl
         ApplySettings();
         if (session.StartupWarning is { Length: > 0 } warning)
             Log("设置页指定的 NR 目录不可用，已回退到内置 runtime：" + warning);
-        // 环境变量优先于持久化设置（自动化覆盖手工配置）：直接入队一个文件。
-        var inputOverride = Environment.GetEnvironmentVariable("DLSS5_INPUT");
-        if (!string.IsNullOrWhiteSpace(inputOverride)) AddFiles([inputOverride]);
-        Log("就绪。DLSS 宿主: " + DemoPaths.HostDllPath);
+        Log("DLSS 宿主: " + DemoPaths.HostDllPath);
         Log($"DLSS 运行库: {(NrRuntimeBox.SelectedItem as NrRuntimeInfo)?.DllPath ?? DemoPaths.RuntimeDllPath}" +
             (DemoPaths.RuntimeProfile is { } profile ? $" · GPU profile {profile}" : ""));
-        Log(File.Exists(DemoPaths.VsrHostDllPath) && File.Exists(DemoPaths.VsrRuntimeDllPath)
-            ? "RTX Video VSR: ready（可选 2×/4×）"
-            : "RTX Video VSR: optional runtime missing（关闭选项仍可使用）");
+        _ = DetectCapabilitiesAsync();
         Log("FFmpeg: 进程内共享库（avformat/avcodec/avfilter），无外部 ffmpeg/ffprobe 子进程");
     }
 
@@ -138,6 +142,8 @@ public partial class WorkbenchView : UserControl
     {
         if (_closed) return;
         _closed = true;
+        _detection.Cancel();
+        _detection.Dispose();
         _outputDirectoryRequests.Writer.Complete();
         _previewRenderTimer.Stop();
         if (_session is { } session)
@@ -157,17 +163,20 @@ public partial class WorkbenchView : UserControl
         target.NrPresetSettingsVersion = AppSettings.CurrentNrPresetSettingsVersion;
         target.EnableNr = EnableNrBox.IsChecked == true;
         target.NrRuntimeId = (NrRuntimeBox.SelectedItem as NrRuntimeInfo)?.Id ?? "";
-        target.DlssNrPreset = NrPresetBox.SelectedIndex;
+        SaveEditedPass();
+        var first = _passes[0];
+        target.DlssNrPreset = (int)first.Preset;
         target.NrWeightsB = NrWeightFile.ToSettingsId(SelectedWeights, DemoPaths.RuntimeDir);
-        target.EnableNrSecondPass = SecondPresetBox.SelectedIndex > 0;
-        target.NrSecondPass = CollectSecondPass();
+        target.NrAdditionalPasses = _passes.Skip(1).ToArray();
+        target.EnableNrSecondPass = _passes.Count > 1;
+        if (target.EnableNrSecondPass) target.NrSecondPass = _passes[1];
         target.NrOutputGain = OutputGainSlider.Value;
-        target.DlssStyle = StyleBox.SelectedIndex;
-        target.DlssIntensity = IntensitySlider.Value;
-        target.DlssLocalTone = LocalToneSlider.Value;
-        target.DlssLocalStructure = LocalStructSlider.Value;
-        target.DlssSkinStructure = SkinSlider.Value;
-        target.DlssUseAutoMask = AutoMaskBox.IsChecked == true;
+        target.DlssStyle = first.Style;
+        target.DlssIntensity = first.Intensity;
+        target.DlssLocalTone = first.LocalTone;
+        target.DlssLocalStructure = first.LocalStructure;
+        target.DlssSkinStructure = first.SkinStructure;
+        target.DlssUseAutoMask = first.UseAutoMask;
         target.DlssMotionGuidance = MotionGuidanceBox.IsChecked == true;
         target.DlssFineMotion = FineMotionBox.IsChecked == true;
         target.DlssContinuousHistory = ContinuousHistoryBox.IsChecked == true;
@@ -210,23 +219,17 @@ public partial class WorkbenchView : UserControl
     {
         var settings = _session!.Settings;
         EnableNrBox.IsChecked = settings.EnableNr;
-        Select(NrPresetBox, settings.DlssNrPreset);
-        var second = settings.NrSecondPass ?? new NrPassOptions();
-        Select(SecondPresetBox, settings.EnableNrSecondPass && second.Preset is DlssNrPreset.Legacy or DlssNrPreset.Lightweight
-            ? (int)second.Preset : 0);
-        Select(SecondStyleBox, second.Style);
-        SecondIntensitySlider.Value = second.Intensity;
-        SecondToneSlider.Value = second.LocalTone;
-        SecondStructureSlider.Value = second.LocalStructure;
-        SecondSkinSlider.Value = second.SkinStructure;
-        SecondMaskBox.IsChecked = second.UseAutoMask;
+        _passes.Clear();
+        _passes.Add(new NrPassOptions
+        {
+            Preset = (DlssNrPreset)settings.DlssNrPreset, Style = settings.DlssStyle,
+            Intensity = (float)settings.DlssIntensity, LocalTone = (float)settings.DlssLocalTone,
+            LocalStructure = (float)settings.DlssLocalStructure, SkinStructure = (float)settings.DlssSkinStructure,
+            UseAutoMask = settings.DlssUseAutoMask,
+        });
+        _passes.AddRange(settings.LoadAdditionalPasses());
+        RefreshPassList(0);
         OutputGainSlider.Value = settings.NrOutputGain;
-        Select(StyleBox, settings.DlssStyle);
-        IntensitySlider.Value = settings.DlssIntensity;
-        LocalToneSlider.Value = settings.DlssLocalTone;
-        LocalStructSlider.Value = settings.DlssLocalStructure;
-        SkinSlider.Value = settings.DlssSkinStructure;
-        AutoMaskBox.IsChecked = settings.DlssUseAutoMask;
         MotionGuidanceBox.IsChecked = settings.DlssMotionGuidance;
         FineMotionBox.IsChecked = settings.DlssFineMotion;
         FineMotionBox.IsEnabled = MotionGuidanceBox.IsChecked == true;
@@ -305,13 +308,6 @@ public partial class WorkbenchView : UserControl
     }
 
     private string SelectedWeights => (WeightsBox.SelectedItem as NrWeightFile)?.FilePath ?? "";
-    private bool UsesB => NrPresetBox.SelectedIndex is 0 or 2 || SecondPresetBox.SelectedIndex == 2;
-
-    private void UpdatePassControls()
-    {
-        SecondSettings.IsVisible = SecondPresetBox.SelectedIndex > 0;
-        WeightsSettings.IsEnabled = UsesB;
-    }
 
     private void RefreshWeights(string? path)
     {
@@ -408,7 +404,7 @@ public partial class WorkbenchView : UserControl
     /// <summary>接受的输入：视频 + 静态图（单帧 NR，输出 PNG/JPEG）。</summary>
     private static readonly HashSet<string> InputExtensions = [.. VideoExtensions, .. StillImage.Extensions];
 
-    private static List<string> GetDroppedVideoPaths(DragEventArgs e)
+    private List<string> GetDroppedVideoPaths(DragEventArgs e)
     {
         var paths = new List<string>();
         var files = e.DataTransfer.TryGetFiles();
@@ -419,7 +415,7 @@ public partial class WorkbenchView : UserControl
         {
             var path = file.TryGetLocalPath();
             if (!string.IsNullOrWhiteSpace(path) &&
-                InputExtensions.Contains(Path.GetExtension(path)))
+                (_capabilities != null && EnableNrBox.IsEnabled ? InputExtensions : VideoExtensions).Contains(Path.GetExtension(path)))
                 paths.Add(path);
         }
         return paths;
@@ -458,6 +454,11 @@ public partial class WorkbenchView : UserControl
         {
             var path = raw.Trim().Trim('"');
             if (!File.Exists(path) || !InputExtensions.Contains(Path.GetExtension(path))) continue;
+            if (!EnableNrBox.IsEnabled && StillImage.IsImageFile(path))
+            {
+                Log($"已跳过 {Path.GetFileName(path)}：{NrUnavailable.Text}");
+                continue;
+            }
             if (_queue.Any(item => string.Equals(item.InputPath, path, StringComparison.OrdinalIgnoreCase))) continue;
             var item = new QueueItem(path);
             _queue.Add(item);
@@ -620,16 +621,16 @@ public partial class WorkbenchView : UserControl
     private async void Browse_Click(object? sender, RoutedEventArgs e)
     {
         if (TopLevel.GetTopLevel(this) is not { } top) return;
+        static FilePickerFileType Filter(string name, IEnumerable<string> extensions) =>
+            new(name) { Patterns = extensions.Select(ext => "*" + ext).ToArray() };
+        var video = Filter("视频文件", VideoExtensions);
         var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "选择输入视频或图片（可多选）",
+            Title = EnableNrBox.IsEnabled ? "选择输入视频或图片（可多选）" : "选择输入视频（可多选）",
             AllowMultiple = true,
-            FileTypeFilter =
-            [
-                new FilePickerFileType("媒体文件") { Patterns = ["*.mp4", "*.mkv", "*.mov", "*.m4v", "*.avi", "*.ts", "*.webm", "*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.tif", "*.tiff"] },
-                new FilePickerFileType("视频文件") { Patterns = ["*.mp4", "*.mkv", "*.mov", "*.m4v", "*.avi", "*.ts", "*.webm"] },
-                new FilePickerFileType("图片文件") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.tif", "*.tiff"] },
-            ],
+            FileTypeFilter = EnableNrBox.IsEnabled
+                ? [Filter("媒体文件", InputExtensions), video, Filter("图片文件", StillImage.Extensions)]
+                : [video],
         });
         AddFiles(files.Select(file => file.TryGetLocalPath()).Where(path => path is { Length: > 0 })!);
     }
@@ -669,33 +670,21 @@ public partial class WorkbenchView : UserControl
     [DllImport("shell32.dll")]
     private static extern int SHOpenFolderAndSelectItems(nint item, uint count, nint children, uint flags);
 
-    private NrPassOptions CollectSecondPass() => new()
-    {
-        Preset = SecondPresetBox.SelectedIndex == 1 ? DlssNrPreset.Legacy : DlssNrPreset.Lightweight,
-        Style = SecondStyleBox.SelectedIndex,
-        Intensity = (float)SecondIntensitySlider.Value,
-        LocalTone = (float)SecondToneSlider.Value,
-        LocalStructure = (float)SecondStructureSlider.Value,
-        SkinStructure = (float)SecondSkinSlider.Value,
-        UseAutoMask = SecondMaskBox.IsChecked == true,
-    };
-
     private DlssNrOptions CollectDlssOptions()
     {
+        SaveEditedPass();
+        var first = _passes[0];
         return new DlssNrOptions
         {
-            Preset = NrPresetBox.SelectedIndex is >= 0 and <= 2 ? (DlssNrPreset)NrPresetBox.SelectedIndex : DlssNrPreset.Legacy,
-            SecondPass = SecondPresetBox.SelectedIndex > 0 ? CollectSecondPass() : null,
+            Preset = first.Preset,
+            AdditionalPasses = _passes.Skip(1).ToArray(),
             WeightsB = UsesB ? SelectedWeights : "",
             OutputGain = (float)OutputGainSlider.Value,
-            Style = StyleBox.SelectedIndex,
-            Intensity = (float)IntensitySlider.Value,
-            LocalTone = (float)LocalToneSlider.Value,
-            LocalStructure = (float)LocalStructSlider.Value,
-            SkinStructure = (float)SkinSlider.Value,
-            UseAutoMask = AutoMaskBox.IsChecked == true,
-            MotionGuidance = MotionGuidanceBox.IsChecked == true,
-            FineMotion = FineMotionBox.IsChecked == true,
+            Style = first.Style, Intensity = first.Intensity, LocalTone = first.LocalTone,
+            LocalStructure = first.LocalStructure, SkinStructure = first.SkinStructure,
+            UseAutoMask = first.UseAutoMask,
+            MotionGuidance = MotionGuidanceBox.IsEnabled && MotionGuidanceBox.IsChecked == true,
+            FineMotion = FineMotionBox.IsEnabled && FineMotionBox.IsChecked == true,
             ContinuousHistory = ContinuousHistoryBox.IsChecked == true,
             TemporalStabilization = ContinuousHistoryBox.IsChecked == true,
         };
@@ -708,7 +697,7 @@ public partial class WorkbenchView : UserControl
         var hardware = (HardwareBackend)Math.Clamp(HardwareBox.SelectedIndex, 0, 3);
         var audio = container == VideoContainer.Gif ? AudioCodec.None : (AudioCodec)Math.Clamp(AudioBox.SelectedIndex, 0, 7);
         var preset = EncoderPresetBox.SelectedIndex switch { 0 => "p1", 1 => "p3", 3 => "p7", _ => "p5" };
-        var fpsMode = EnableInterpolationBox.IsChecked == true || FpsBox.SelectedIndex == 0 ? FpsMode.SameAsSource : FpsMode.Fixed;
+        var fpsMode = InterpolationEnabled || FpsBox.SelectedIndex == 0 ? FpsMode.SameAsSource : FpsMode.Fixed;
         var fps = FpsBox.SelectedIndex switch { 1 => 24, 2 => 30, 3 => 60, _ => 30 };
         var scale = ScaleBox.SelectedIndex switch { 1 => (ScaleMode.FitWithin, 1920, 1080), 2 => (ScaleMode.FitWithin, 2560, 1440), 3 => (ScaleMode.FitWithin, 3840, 2160), _ => (ScaleMode.None, 0, 0) };
         var denoise = (DenoiseMode)Math.Clamp(DenoiseBox.SelectedIndex, 0, 3);
@@ -719,13 +708,13 @@ public partial class WorkbenchView : UserControl
             RateControl = RateControlBox.SelectedIndex == 1 ? RateControlMode.Bitrate : RateControlMode.Quality,
             Quality = (int)QualitySlider.Value, VideoBitrateKbps = Int(VideoBitrateBox.Text),
             AudioBitrateKbps = Math.Clamp(Int(AudioBitrateBox.Text), 32, 512), AudioGainDb = Double(AudioGainBox.Text),
-            TwoPassEnabled = TwoPassBox.IsChecked == true && RateControlBox.SelectedIndex == 1 && hardware == HardwareBackend.Software,
+            TwoPassEnabled = TwoPassBox.IsEnabled && TwoPassBox.IsChecked == true,
             EncoderPreset = preset, FpsMode = fpsMode, FpsValue = fps,
             ScaleMode = scale.Item1, ScaleWidth = scale.Item2, ScaleHeight = scale.Item3, Denoise = denoise,
             Deinterlace = (DeinterlaceMode)Math.Clamp(DeinterlaceBox.SelectedIndex, 0, 2),
             CropEnabled = CropBox.IsChecked == true, CropTop = Int(CropTopBox.Text), CropBottom = Int(CropBottomBox.Text),
             CropLeft = Int(CropLeftBox.Text), CropRight = Int(CropRightBox.Text), PreserveHdr = HdrBox.SelectedIndex != 2,
-            ForceHdr = HdrBox.SelectedIndex == 1, GifWidth = Math.Clamp(Int(GifWidthBox.Text), 64, 800),
+            ForceHdr = HdrBox.IsEnabled && HdrBox.SelectedIndex == 1, GifWidth = Math.Clamp(Int(GifWidthBox.Text), 64, 800),
             GifFps = Math.Clamp(Int(GifFpsBox.Text), 1, 30), GifMaxColors = Math.Clamp(Int(GifColorsBox.Text), 32, 256),
             GifDither = gifDither,
         };
@@ -733,18 +722,20 @@ public partial class WorkbenchView : UserControl
 
     private void UpdateProcessingOrderHint()
     {
+        var runtime = NrRuntimeBox.SelectedItem as NrRuntimeInfo;
+        bool runtimeExists = File.Exists(runtime?.DllPath ?? DemoPaths.RuntimeDllPath);
+        UpdateNrAvailability(runtimeExists);
+        UpdateEncodingAvailability();
         var enabled = CollectSuperResolutionScale() > 1;
-        var nrEnabled = EnableNrBox.IsChecked == true;
+        var nrEnabled = NrEnabled;
         NrSettings.IsEnabled = nrEnabled;
-        var interpolate = EnableInterpolationBox.IsChecked == true;
+        var interpolate = InterpolationEnabled;
         InterpolationMultiplierBox.IsEnabled = interpolate;
         InterpolationBackendBox.IsEnabled = interpolate;
         FpsBox.IsEnabled = !interpolate;
         GifFpsBox.IsEnabled = !interpolate;
         NrBeforeSuperResolutionBox.IsEnabled = enabled && nrEnabled;
-        var runtime = NrRuntimeBox.SelectedItem as NrRuntimeInfo;
-        bool runtimeExists = File.Exists(runtime?.DllPath ?? DemoPaths.RuntimeDllPath);
-        RuntimeBadge.Text = !nrEnabled ? "NR · 已关闭"
+        RuntimeBadge.Text = !EnableNrBox.IsEnabled ? "NR · 不可用" : !nrEnabled ? "NR · 已关闭"
             : runtimeExists ? "NR 运行库 · 就绪" : "NR 运行库 · 缺失";
         RuntimeBadge.Tone = !nrEnabled ? "off" : runtimeExists ? "ready" : "missing";
         NrRuntimeHint.Text = runtimeExists
@@ -765,7 +756,7 @@ public partial class WorkbenchView : UserControl
 
     private int CollectSuperResolutionScale()
     {
-        if (SuperResolutionBox.SelectedItem is ComboBoxItem item &&
+        if (SuperResolutionModule.IsEnabled && SuperResolutionBox.SelectedItem is ComboBoxItem item &&
             int.TryParse(item.Tag?.ToString(), out var scale))
             return RtxVideoSuperResolutionHost.NormalizeScale(scale);
         return 1;
@@ -787,9 +778,20 @@ public partial class WorkbenchView : UserControl
             StatusText.Text = _queue.Count == 0 ? "队列为空，请先添加视频或图片。" : "没有待处理项。点击「重置已完成」可重新转码。";
             return;
         }
+        if (_capabilities == null) return;
+        if (_checkingRife && InterpolationEnabled && InterpolationBackendBox.SelectedIndex > 0)
+        {
+            StatusText.Text = "正在检查 RIFE 提供程序，完成后可开始。也可以选择可用的光流补帧或关闭补帧。";
+            return;
+        }
+        if (!NrEnabled && _queue.All(item => item.State != QueueItemState.Waiting || item.IsImage))
+        {
+            StatusText.Text = "图片增强需要可用且已启用的 DLSS NR。";
+            return;
+        }
         var videoOptions = CollectVideoOptions();
         string runtimeDllPath;
-        try { runtimeDllPath = EnableNrBox.IsChecked == true ? NrRuntimeCatalog.Resolve((NrRuntimeBox.SelectedItem as NrRuntimeInfo)?.Id) : ""; }
+        try { runtimeDllPath = NrEnabled ? NrRuntimeCatalog.Resolve((NrRuntimeBox.SelectedItem as NrRuntimeInfo)?.Id) : ""; }
         catch (FileNotFoundException error)
         {
             StatusText.Text = error.Message;
@@ -817,9 +819,9 @@ public partial class WorkbenchView : UserControl
             HostDllPath = DemoPaths.HostDllPath,
             RuntimeDllPath = runtimeDllPath,
             LogPath = DemoPaths.LogPath,
-            EnableNr = EnableNrBox.IsChecked == true,
+            EnableNr = NrEnabled,
             DecodeMode = (VideoDecodeMode)Math.Clamp(DecodeModeBox.SelectedIndex, 0, 2),
-            EnableInterpolation = EnableInterpolationBox.IsChecked == true,
+            EnableInterpolation = InterpolationEnabled,
             InterpolationMultiplier = InterpolationMultiplierBox.SelectedIndex switch { 1 => 4, 2 => 6, _ => 2 },
             InterpolationBackend = InterpolationBackendBox.SelectedIndex > 0 ? FrameInterpolationBackend.Rife : FrameInterpolationBackend.NvidiaOpticalFlow,
             InterpolationModel = InterpolationBackendBox.SelectedIndex == 2 ? RifeModel.Full : RifeModel.Lite,

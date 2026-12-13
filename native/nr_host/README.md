@@ -9,26 +9,29 @@ Use `DLSS5_HOST_OUTPUT` and `DLSS5_HOST_INTERMEDIATE` to redirect the DLL
 and build intermediates for isolated tests. The Windows SDK supplies Cabinet
 for LZMS decompression and D3DCompiler for the output gain shader.
 
-## Optional second pass, B weights and output gain
+## Ordered passes, B weights and output gain
 
 Call `dlssnr_configure_passes` once after `dlssnr_init` and before
 `dlssnr_create_feature` when using these extensions. Omit this call for a
 single pass with the built-in weights and unit gain. The second preset is
-0 (off), 1 (A) or 2 (B). Each feature owns its NGX parameters and history.
-They share the original motion field, depth and reset flag. Changing motion
-guidance recreates both features with the same pass settings.
+0 (off), 1 (A) or 2 (B). Call `dlssnr_append_pass` for each additional pass
+before feature creation. Its preset is 0 (Auto), 1 (A) or 2 (B). To use
+Auto for pass two, leave the original second preset off and append Auto.
+Each feature owns its NGX parameters and history. All passes share the original
+motion field, depth and reset flag. Changing motion guidance recreates all
+features with the same pass settings.
 
 `model_weights.h` reads the [OptiScaler-F5 NRWD v1 format](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42).
 It validates the resource size and base CRC32, decompresses the byte differences
 with LZMS and verifies the reconstructed CRC32. Only the process-private copy
 of the read-only `WEIGHTS_CC_SMALL_FP8` data resource changes. Shutdown restores
-it before unloading the runtime. Both B passes use the same weights. A failed
+it before unloading the runtime. All B passes use the same weights. A failed
 selection aborts session creation. The ZIP and MSIX packages include the
 unmodified StrongB and RealPhoto differences under `runtime/nr_weights`
 for non-commercial use. See the [upstream credits](../../docs/licenses/OptiScaler-F5-NR-Weights-NOTICE.txt).
 
-An extra texture per in-flight slot is allocated only for two passes or non-unit
-gain. `output_gain.h` scales the final correction against the original input
+An extra texture per in-flight slot is allocated only for multiple passes
+or non-unit gain. Passes alternate between the two output textures. `output_gain.h` scales the final correction against the original input
 before temporal filtering. For gain above 1, the extra change per channel is
 limited to half the larger absolute input or result value. The shader clamps
 normalized RGB to [0, 1] and keeps the input alpha. Tiled jobs restrict this

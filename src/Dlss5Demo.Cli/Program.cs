@@ -94,7 +94,7 @@ if (inputs.Count == 0)
     Console.WriteLine("NR 模型: --nr-preset auto|a|b（默认 a；a=310.8 旧模型，b=310.9.16 轻量模型）");
     Console.WriteLine("NR 输出增强 --nr-gain 0..2 · 自定义 B 权重 --nr-weights-b 文件.diff");
     Console.WriteLine("模型强度 --intensity 0..5 · --nr-pass2-intensity 0..5");
-    Console.WriteLine("第二遍 --nr-pass2 off|a|b · --nr-pass2-style 0|1|2");
+    Console.WriteLine("从第 2 遍连续编号，如 --nr-pass2 b --nr-pass3 a --nr-pass3-style 1。预设可选 auto|a|b，off 截止到上一遍。");
     Console.WriteLine("--nr-pass2-tone 0..5 · --nr-pass2-structure 0..5 · --nr-pass2-skin 0..5 · --nr-pass2-mask 0|1");
     Console.WriteLine("示例: Dlss5TestCli a.mp4 b.mkv --frames 60 · Dlss5TestCli F:\\Captures --output-dir F:\\Out");
     return 1;

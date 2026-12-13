@@ -22,6 +22,12 @@ public sealed class AppSettings
     public double NrOutputGain { get; set; } = 1;
     public bool EnableNrSecondPass { get; set; }
     public Core.NrPassOptions NrSecondPass { get; set; } = new();
+    public Core.NrPassOptions[]? NrAdditionalPasses { get; set; }
+
+    internal Core.NrPassOptions[] LoadAdditionalPasses() => NrAdditionalPasses is { } passes
+        ? passes.Where(p => p != null && Enum.IsDefined(p.Preset)).ToArray()
+        : EnableNrSecondPass && NrSecondPass is { Preset: Core.DlssNrPreset.Legacy or Core.DlssNrPreset.Lightweight }
+            ? [NrSecondPass] : [];
     /// <summary>Distinguishes the old automatic default from future explicit Auto selections.</summary>
     public int NrPresetSettingsVersion { get; set; }
     public int DlssStyle { get; set; }

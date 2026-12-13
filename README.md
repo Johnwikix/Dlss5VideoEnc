@@ -47,7 +47,22 @@
 
 两种发布都由 `tools\package.ps1` 生成完整的 `win-x64` 负载，输出到 `dist\` 的时间戳目录；若仓库尚无预编译包，请按下方「构建」章节自行出包。`runtime\` 下的 NVIDIA 运行库、FFmpeg 共享库与 ONNX 模型体积大且受许可约束，**均不入库**，首次构建前需要按「运行库与模型准备」获取。
 
-DLSS NR、RTX Video VSR 与 NVIDIA 光流补帧都要求 **NVIDIA RTX 显卡**；AMD / Intel 支持仅限 FFmpeg AMF / QSV 编码，OpenDLSS-NR 后端未接入。MSIX 包未签名不能直接安装，用 `-CreateTestCertificate` 生成证书并导入「受信任的根证书颁发机构」后再安装。
+安装 MSIX 前需先签名。使用 `-CreateTestCertificate` 生成证书后，将 `.cer` 导入「受信任的根证书颁发机构」。
+
+### 显卡与功能可用性
+
+工作台启动时枚举显卡，按编码格式实际尝试打开硬件编码器。不可用的模块整体置灰，共用控件只禁用不支持的选项。当前硬件编码不可用时回退到 CPU，多显卡机器可同时显示多种可用后端。
+
+| 功能 | 条件 |
+| --- | --- |
+| 视频转码、音频、滤镜、GIF | CPU 和随包 FFmpeg 库 |
+| H.264、HEVC、AV1 硬件编码 | NVIDIA NVENC、Intel QSV 或 AMD AMF，逐个编码格式检测 |
+| 硬件解码 | NVIDIA NVDEC，自动模式在首帧初始化失败时可回退到 CPU |
+| DLSS NR、图片增强 | NVIDIA RTX、NR 宿主与匹配的运行库，另行检测光流运动矢量及精细匹配 |
+| RTX Video 超分、强制 HDR | 分别检测 RTX Video 超分和驱动 HDR，强制 HDR 还需支持 10 位输出的编码器，启用 RIFE 时禁用 |
+| 补帧 | 通过 NVIDIA Vulkan 光流试运行，或在 RTX 和 Windows 11 24H2 及以上使用 RIFE 模型和 Windows ML 的 NVIDIA TensorRT RTX 提供程序 |
+
+Windows ML 提供程序在后台继续检测，期间 RIFE 暂时置灰，其他功能可用。输入格式、尺寸、模型兼容性和剩余显存仍需在实际处理时确认。可用测试程序的 `--detect` 查看检测结果。
 
 <br>
 
@@ -72,7 +87,7 @@ NVDEC 部分参考 `little-fancy-tool-ava` 的混合处理方式，保留 NR / V
 - ⚡ **CUDA GPU 时序处理**：SDR 和 HDR 开启光流时，灰度转换、运动矢量展开、置信度过滤和修正量累积默认在 CUDA 执行，NVOFA 负责估计光流。NR 与 CUDA 共享 RGBA8 或 RGBA16F 帧，运动场和历史平面留在显存。兼容的解码、超分和编码接口仍传递主机帧。关闭光流、宿主过旧或显存互操作不可用时走兼容路径，也可用 `--gpu-temporal 0` 做同配置对照
 - HDR 同时启用精细光流和连续历史时，显存足够则重叠执行下一帧的光流准备和当前帧的 NR 及历史累积。两段各自按源帧顺序运行。`--nr-queue 0` 可用同配置对照串行显存路径
 - 🎛️ **独立开关**：界面「光流运动矢量」「NR 连续历史」默认勾选并随设置保存；关闭光流保留静态区域累积，关闭连续历史则每帧重置 NR 并停止修正量累积。Core 分别用 `MotionGuidance`、`ContinuousHistory`、`TemporalStabilization` 控制；「精细光流匹配」（`FineMotion` / `--fine-motion 1`）可请求更细网格，默认关闭，不支持时自动回退。对照零运动引导路径用 `--temporal 0 --motion-guidance 0`
-- 📐 **NR 模型强度** 第一遍和第二遍均可独立设置为 0–5×，默认 1×，工作台滑块步长为 0.1×。局部色调、局部结构和皮肤结构仍为 0–5×。模型强度超过 1× 后画面可能不再变化，需要放大处理效果时可单独调节「输出增强」（0–2×）
+- 📐 **NR 模型强度** 每遍可独立设置为 0–5×，默认 1×，工作台滑块步长为 0.1×。局部色调、局部结构和皮肤结构仍为 0–5×。模型强度超过 1× 后画面可能不再变化，需要放大处理效果时可单独调节「输出增强」（0–2×）
 - 🔍 **降级与边界**：光流接口不可用或不支持输入尺寸时自动改用静态区域累积，可在日志确认实际路径；该处理增加转码耗时，可降低闪烁，但错误光流和无真实深度的场景仍可能有残余伪影
 
 思路参考 [Magpie 的时序稳定实现](https://github.com/SAOG0721/Magpie/blob/experimental/src/Magpie.Core/DLSSNRTemporal.cpp)，修复与实现记录见 [NR 时序修复](docs/DLSSNR_TEMPORAL_FIX.md)、[GPU 时序报告](docs/GPU_TEMPORAL_2026-10-25.md) 与 [强度与光流修复记录](docs/NR_STRENGTH_AND_MOTION.md)。
@@ -101,20 +116,20 @@ SDR 源选择「强制 HDR10 / PQ」后使用 NVIDIA 驱动 RTX Video HDR 做真
 
 驱动接口无需 RTX Video SDK，但要求支持 TrueHDR 的 NVIDIA RTX GPU / 驱动与本项目原生宿主。执行 `native\vsr_host\build-hdr.bat`（`build.bat` 也会构建）生成 `runtime\driver_hdr_host.dll`，发布脚本随包携带；初始化不支持或帧处理失败时明确报错，预览继续显示源帧阶段的 SDR 画面。实现、色彩约定与验证见 [驱动 HDR 接入记录](docs/SMOOTH_MOTION_RTX_HDR.md)。
 
-### 🎛️ DLSS NR 权重、第二遍与输出增强
+### 🎛️ DLSS NR 权重、多遍处理与输出增强
 
 默认使用 **A 单遍、内置权重、输出增强 1×**。设置在下次启动队列时生效。源码构建请先运行 `native\build-host.bat` 更新 `runtime\dlssnr_host_v2.dll`。旧宿主可继续使用默认路径。
 
 - **B 模型权重** 在便携 ZIP 和 MSIX 中随附 StrongB-FF7R-1250 和 RealPhoto-R7-EMA500。选用 310.9.16 的 B 或自动预设，即可在「B 模型权重」下拉框直接选择。两套权重均仅限非商业用途，详见 [OptiScaler-F5 v0.1.42 发布说明](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42)。原始说明和校验清单位于包内 `runtime/nr_weights`，署名见 `licenses/OptiScaler-F5-NR-Weights-NOTICE.txt`。
 - 随包权重按相对路径保存，便携目录移动或 MSIX 升级后会从当前运行库目录加载。外部文件继续保存绝对路径。还可在 `mods` 或设置页指定的 NR 目录中添加 `nr_weights/<名称>/WEIGHTS_CC_SMALL_FP8.*.diff`，也可手动选择文件。
 - 各遍的 B 共用同一组差分，A 始终使用内置权重。宿主仅在进程内加载 NRWD v1，核对长度、基础模型和合成结果的 CRC32，保留磁盘上的原始 DLL。文件缺失、损坏或不匹配会报错。仅使用 A 时工作台忽略已保存的 B 权重，命令行显式指定无效组合会报错。
-- **第二遍** 可选关闭、A 或 B。第二遍处理同一帧第一遍的输出，两遍使用独立的 NGX 历史，切镜时一同重置。第二遍可单独设置风格、模型强度、色调、结构、皮肤结构和自动掩码，会增加耗时和显存占用。
-- **输出增强** 在两遍结束后、视频时序稳定前，按原始 NR 输入与最终结果的差值在 GPU 上调整。0× 保留 NR 输入，1× 保留模型结果，1–2× 放大变化并限制额外增量。过强可能加重边缘光晕或色偏，建议先试 1.2×。
+- **NR 处理顺序** 支持添加、删除、上移和下移，至少保留一遍，也可关闭 NR。每遍处理同一帧的上一遍结果，独立设置自动 / A / B、风格、模型强度、色调、结构、皮肤结构和自动掩码。每遍都有独立的 NGX 历史，切镜时一起重置。遍数没有固定上限，每增加一遍都会占用更多显存和处理时间。旧版第二遍设置自动加载。
+- **输出增强** 在最后一遍结束后、视频时序稳定前，按原始 NR 输入与最终结果的差值在 GPU 上调整。0× 保留 NR 输入，1× 保留模型结果，1–2× 放大变化并限制额外增量。过强可能加重边缘光晕或色偏，建议先试 1.2×。
 
-CLI 和应用 `--autorun` 共用 `--intensity 0..5`（第一遍）、`--nr-weights-b`、`--nr-gain 0..2`、`--nr-pass2 off|a|b`。第二遍参数包括 `--nr-pass2-style 0|1|2`、`--nr-pass2-intensity 0..5`、`--nr-pass2-tone`、`--nr-pass2-structure`、`--nr-pass2-skin`（各 0–5）和 `--nr-pass2-mask 0|1`。单独指定第二遍参数会启用 B。仅试 StrongB 时选 `--nr-preset b` 并省略第二遍参数。
+CLI 和应用 `--autorun` 通过 `--nr-preset` 和 `--intensity 0..5` 配置第一遍。后续从 2 起连续编号，使用 `--nr-passN auto|a|b|off`，可加后缀 `-style 0|1|2`、`-intensity`、`-tone`、`-structure`、`-skin`（各 0–5）和 `-mask 0|1`。新增遍次默认选 B。`off` 移除该遍及之后的遍次。`--nr-weights-b` 和 `--nr-gain 0..2` 针对整个处理顺序生效。
 
 ```powershell
-dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 --output nr.mp4 --nr-preset a --nr-pass2 b --nr-pass2-intensity 0.6 --nr-weights-b "mods/nr_weights/StrongB-FF7R-1250/WEIGHTS_CC_SMALL_FP8.B363EDC9.diff" --nr-gain 1.2
+dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 --output nr.mp4 --nr-preset a --nr-pass2 b --nr-pass2-intensity 0.6 --nr-pass3 a --nr-pass3-style 1 --nr-weights-b "mods/nr_weights/StrongB-FF7R-1250/WEIGHTS_CC_SMALL_FP8.B363EDC9.diff" --nr-gain 1.2
 ```
 
 ### 🗃️ DLSS NR 运行库与模型预设
@@ -125,7 +140,7 @@ dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 --output nr.mp4 -
 
 「自动」解析链（命中即停）：`DLSS5_NR_RUNTIME_DLL` → `mods` 覆盖 → **设置页指定的运行库目录**（激活版 → 代际匹配 → 最低版本）→ `DLSS5_GPU_SERIES` 指定目录 → **根目录激活版 `runtime\nvngx_dlssnr.dll`** → 按显卡代际匹配 `nr\` 变体（仅当根目录未放置）→ `nr\` 全场最低版本。未指定自定义目录时行为与历史版本一致。代际匹配按显存最大的 NVIDIA 适配器识别 RTX 20/30/40/50（依 PCI 设备号段），只挑目录名声明支持该代际的变体，**版本低者优先**，版本未知排最后；关闭 NR 时不解析或加载所选 DLL。需要并存多个版本时可用 `runtime\30`、`runtime\40`、`runtime\50` 布局并设置 `DLSS5_GPU_SERIES`。
 
-宿主在工作线程释放两遍模型，并在运行库提供 `NVSDK_NGX_D3D12_Shutdown1` 时先关闭设备再卸载 DLL。若 3 秒看门狗超时，已完成的输出不受影响，后续 NR 任务需重启应用。
+宿主在工作线程释放全部遍次的模型，并在运行库提供 `NVSDK_NGX_D3D12_Shutdown1` 时先关闭设备再卸载 DLL。若 3 秒看门狗超时，已完成的输出不受影响，后续 NR 任务需重启应用。
 
 当前 `runtime` 仅随附 310.9.16 社区版。移除 310.8 系列 DLL 后，默认仍使用 A 预设。
 
@@ -187,7 +202,7 @@ dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 output-hdr.mp4 --
 | 类别 | 能力 | 说明 | 算法 / 实现 | 主要依赖 |
 | :--- | :--- | :--- | :--- | :--- |
 | 解码 | NVDEC / 软件解码 | 自动（优先 NVDEC）、强制 NVDEC、CPU 三档，首帧失败可完整回退 | FFmpeg 硬件帧 + CUDA 表面回读，不混用时序历史 | FFmpeg / NVDEC |
-| 降噪 | DLSS NR | A / B / 自动、B 差分权重、可选第二遍、输出增强 0–2× | 进程内 NGX 会话 | `nvngx_dlssnr.dll` / `dlssnr_host_v2.dll` |
+| 降噪 | DLSS NR | A / B / 自动、B 差分权重、自定义多遍、输出增强 0–2× | 进程内 NGX 会话 | `nvngx_dlssnr.dll` / `dlssnr_host_v2.dll` |
 | 时序 | 光流与历史累积 | 运动向量对齐修正量、切镜重置、CUDA GPU 时序处理 | NVIDIA Optical Flow API + NVOFA + D3D12 / CUDA 共享缓冲 | NVOFA / CUDA |
 | 超分 | RTX Video VSR | 关闭 / 2× / 4×，NR 前置或 SR 前置可选 | RTX Video SDK 后端 + 独立工作进程 + 共享显存纹理 | `vsr_host.dll` / `nvngx_vsr.dll` / `vsr_encoder.dll` |
 | 补帧 | NVIDIA Vulkan 光流 | 2× / 4× / 6×，SDR 与 HDR 16 位，10-bit 输出 | `fruc_vulkan` / `VK_NV_optical_flow`，进程内 DLL 调用 | 定制 FFmpeg / Vulkan |
@@ -223,7 +238,7 @@ dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 output-hdr.mp4 --
 ### 前置条件
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/) 与 Windows 10 19041 或更高版本（RIFE 需 Windows 11 24H2+）
-- NVIDIA RTX 显卡与较新驱动；DLSS NR / VSR / NVIDIA 光流补帧不可用 AMD / Intel 替代
+- DLSS NR、RTX Video 与 RIFE 需要 NVIDIA RTX 显卡及较新驱动。CPU、AMD 和 Intel 可用功能见[显卡与功能可用性](#显卡与功能可用性)
 - 带 `fruc_vulkan` 滤镜的定制 FFmpeg master（`tools\prepare-ffmpeg.ps1` 下载并校验固定版本），以及匹配的 FFmpeg 共享库与许可证
 - 可选：RTX Video SDK 1.1（`NV_RTX_VIDEO_SDK`）用于 2×/4× 超分与 TrueHDR；VS 2026 与 Windows SDK BuildTools（`makeappx.exe` / `signtool.exe`）用于 MSIX
 - PowerShell 5.1 / 7；`tools\*.ps1` 含中文注释与字符串，被 WinPS 5.1 调用时必须保存为 **UTF-8 with BOM**
@@ -262,9 +277,11 @@ dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 --output output.m
 # CPU 回归（28 项）与自动运行库探测
 dotnet run --project tests/Dlss5Demo.Tests -c Release
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --detect
+# 对比 2× 和 4× 超分的 Q1、Q4 与重复 Q4 的 RGB 像素
+dotnet run --project tests/Dlss5Demo.Tests -c Release -- --vsr-effect
 # RTX GPU 检查：光流方向/单位、HDR→SDR 会话切换
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --gpu
-# 310.9.16 双遍、权重、增强、取消重跑及队列一致性，视频至少 12 帧
+# 310.9.16 多遍、权重、增强、取消重跑及队列一致性，视频至少 12 帧
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --nr-passes "小素材.mp4" "mods/nr_weights/StrongB-FF7R-1250/WEIGHTS_CC_SMALL_FP8.B363EDC9.diff"
 # 固定输入的真实 NR 闪烁对照 / 三份视频前 300 帧修正量变化
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --gpu-flicker "输入视频.mp4"

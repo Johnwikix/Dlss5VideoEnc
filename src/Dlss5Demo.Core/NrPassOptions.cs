@@ -62,7 +62,7 @@ public sealed record NrWeightFile(string FilePath, string Label)
     }
 }
 
-/// <summary>Second NGX feature. Its input is the first feature's output for the same source frame.</summary>
+/// <summary>One NGX feature with its own look and frame history.</summary>
 public sealed record NrPassOptions
 {
     public DlssNrPreset Preset { get; init; } = DlssNrPreset.Lightweight;
@@ -75,8 +75,7 @@ public sealed record NrPassOptions
 
     internal NrPassOptions Normalize() => this with
     {
-        Preset = Preset is DlssNrPreset.Legacy or DlssNrPreset.Lightweight ? Preset :
-            throw new ArgumentException("第二遍 NR 请选择 A 或 B。"),
+        Preset = Enum.IsDefined(Preset) ? Preset : throw new ArgumentException("NR 请选择自动、A 或 B。"),
         Style = Math.Clamp(Style, 0, 2),
         Intensity = DlssNrHost.NormalizeStrength(Intensity, 1),
         LocalTone = DlssNrHost.NormalizeStrength(LocalTone, 1),
@@ -85,7 +84,7 @@ public sealed record NrPassOptions
     };
 }
 
-/// <summary>Shared CLI and --autorun arguments. Selecting a second-pass parameter also enables pass 2.</summary>
+/// <summary>Shared CLI and --autorun arguments. Numbered passes must be supplied without gaps.</summary>
 public static class NrArguments
 {
     public static bool TryApply(string key, string? value, ref DlssNrOptions options)
@@ -114,33 +113,45 @@ public static class NrArguments
             case "--nr-gain": options = options with { OutputGain = Number(2) }; return true;
             case "--nr-weights-b": options = options with { WeightsB = Path.GetFullPath(Arg()) }; return true;
         }
-        if (!key.StartsWith("--nr-pass2", StringComparison.Ordinal)) return false;
-        var pass = options.SecondPass ?? new NrPassOptions();
-        switch (key)
+        const string prefix = "--nr-pass";
+        if (!key.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        var suffix = key[prefix.Length..];
+        int split = suffix.IndexOf('-');
+        var number = split < 0 ? suffix : suffix[..split];
+        if (!int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out int n) || n < 2 ||
+            n - 2 > options.AdditionalPasses.Length)
+            throw new ArgumentException($"{key} 无效，请从第 2 遍起连续指定 NR 遍次。");
+        int index = n - 2;
+        var passes = options.AdditionalPasses;
+        var pass = index < passes.Length ? passes[index] : new NrPassOptions();
+        switch (split < 0 ? "" : suffix[split..])
         {
-            case "--nr-pass2":
+            case "":
                 if (Arg().Equals("off", StringComparison.OrdinalIgnoreCase))
                 {
-                    options = options with { SecondPass = null };
+                    options = options with { AdditionalPasses = passes[..index] };
                     return true;
                 }
                 pass = pass with { Preset = DlssNrPresets.Parse(Arg()) };
                 break;
-            case "--nr-pass2-style":
+            case "-style":
                 pass = pass with { Style = Arg() switch { "0" => 0, "1" => 1, "2" => 2,
-                    _ => throw new ArgumentException("第二遍风格只能为 0、1 或 2。") } };
+                    _ => throw new ArgumentException("NR 风格只能为 0、1 或 2。") } };
                 break;
-            case "--nr-pass2-intensity": pass = pass with { Intensity = Number(DlssNrOptions.MaximumStrength) }; break;
-            case "--nr-pass2-tone": pass = pass with { LocalTone = Number(DlssNrOptions.MaximumStrength) }; break;
-            case "--nr-pass2-structure": pass = pass with { LocalStructure = Number(DlssNrOptions.MaximumStrength) }; break;
-            case "--nr-pass2-skin": pass = pass with { SkinStructure = Number(DlssNrOptions.MaximumStrength) }; break;
-            case "--nr-pass2-mask":
+            case "-intensity": pass = pass with { Intensity = Number(DlssNrOptions.MaximumStrength) }; break;
+            case "-tone": pass = pass with { LocalTone = Number(DlssNrOptions.MaximumStrength) }; break;
+            case "-structure": pass = pass with { LocalStructure = Number(DlssNrOptions.MaximumStrength) }; break;
+            case "-skin": pass = pass with { SkinStructure = Number(DlssNrOptions.MaximumStrength) }; break;
+            case "-mask":
                 pass = pass with { UseAutoMask = Arg() switch { "0" => false, "1" => true,
-                    _ => throw new ArgumentException("第二遍自动掩码只能为 0 或 1。") } };
+                    _ => throw new ArgumentException("NR 自动掩码只能为 0 或 1。") } };
                 break;
-            default: throw new ArgumentException($"未知的 NR 第二遍参数 {key}。");
+            default: throw new ArgumentException($"未知的 NR 参数 {key}。");
         }
-        options = options with { SecondPass = pass.Normalize() };
+        var updated = new NrPassOptions[Math.Max(passes.Length, index + 1)];
+        passes.CopyTo(updated, 0);
+        updated[index] = pass.Normalize();
+        options = options with { AdditionalPasses = updated };
         return true;
     }
 }

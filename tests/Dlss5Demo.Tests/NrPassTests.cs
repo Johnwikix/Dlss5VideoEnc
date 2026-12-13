@@ -28,7 +28,7 @@ internal static class NrPassTests
         Require(DlssNrHost.NormalizeOptions(options) is { Preset: DlssNrPreset.Legacy, Intensity: 5,
             LocalStructure: 1.2f, SkinStructure: .8f, Style: 2, UseAutoMask: true, SecondPass: null },
             "First pass arguments changed.");
-        foreach (var (key, value) in new[] { ("--nr-pass2", "auto"), ("--nr-pass2-style", "3"),
+        foreach (var (key, value) in new[] { ("--nr-pass3", "a"), ("--nr-pass2-style", "3"),
             ("--nr-pass2-intensity", "5.1"), ("--nr-pass2-mask", "true"), ("--nr-weights-b", "--nr-gain") })
         {
             try { NrArguments.TryApply(key, value, ref options); throw new Exception($"Accepted {key} {value}"); }
@@ -59,6 +59,27 @@ internal static class NrPassTests
         NrArguments.TryApply("--nr-pass2", "off", ref options);
         try { DlssNrHost.NormalizeOptions(options); throw new Exception("B weights silently ignored for A."); }
         catch (ArgumentException) { }
+        NrArguments.TryApply("--nr-pass2", "a", ref options);
+        NrArguments.TryApply("--nr-pass3", "b", ref options);
+        NrArguments.TryApply("--nr-pass3-intensity", "2.5", ref options);
+        NrArguments.TryApply("--nr-pass4", "auto", ref options);
+        var snapshot = DlssNrHost.NormalizeOptions(options);
+        NrArguments.TryApply("--nr-pass3", "off", ref options);
+        Require(options.AdditionalPasses.Length == 1 && snapshot.AdditionalPasses is
+            [{ Preset: DlssNrPreset.Legacy }, { Preset: DlssNrPreset.Lightweight, Intensity: 2.5f },
+                { Preset: DlssNrPreset.Auto }], "Ordered NR passes or snapshot lost.");
+        Require(loaded.LoadAdditionalPasses().SequenceEqual(new[] { loaded.NrSecondPass }), "Old second pass not migrated.");
+        loaded.NrAdditionalPasses = [];
+        Require(loaded.LoadAdditionalPasses().Length == 0, "Deleted second pass restored from legacy settings.");
+        try { NrArguments.TryApply("--nr-pass4", "a", ref options); throw new Exception("Gap accepted."); }
+        catch (ArgumentException) { }
+        for (int n = 3; n <= 128; n++)
+            NrArguments.TryApply($"--nr-pass{n}", n % 2 == 0 ? "a" : "b", ref options);
+        loaded.NrAdditionalPasses = options.AdditionalPasses;
+        saved = JsonSerializer.Serialize(loaded, AppSettingsContext.Default.AppSettings);
+        loaded = JsonSerializer.Deserialize(saved, AppSettingsContext.Default.AppSettings)!;
+        Require(loaded.LoadAdditionalPasses().SequenceEqual(options.AdditionalPasses) &&
+            loaded.LoadAdditionalPasses().Length == 127, "Multi-pass reload changed the chain.");
         Require(DlssNrHost.NormalizeOptions(new() { OutputGain = float.NaN }).OutputGain == 1, "Invalid gain.");
         var root = Directory.CreateTempSubdirectory("nr-weights-");
         try
@@ -105,6 +126,7 @@ internal static class NrPassTests
         string log = Path.Combine(root, "native.log");
         var plan = new DlssNrOptions { SecondPass = new NrPassOptions(), WeightsB = weights, OutputGain = 1.25f };
         Compare(log, plan);
+        plan = plan with { AdditionalPasses = [new(), new() { Preset = DlssNrPreset.Legacy, Intensity = .5f }] };
         var options = new TranscodeOptions
         {
             HostDllPath = DemoPaths.HostDllPath, RuntimeDllPath = DemoPaths.RuntimeDllPath,
@@ -115,14 +137,14 @@ internal static class NrPassTests
         {
             await DlssVideoPipeline.RunAsync(video, Path.Combine(root, "cancel.mp4"), options,
                 new InlineProgress(_ => cancel.Cancel()), cancel.Token).WaitAsync(TimeSpan.FromSeconds(45));
-            throw new Exception("Dual pass ignored cancellation.");
+            throw new Exception("Three-pass run ignored cancellation.");
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
         var restart = await DlssVideoPipeline.RunAsync(video, Path.Combine(root, "restart.mp4"), options)
             .WaitAsync(TimeSpan.FromSeconds(45));
         Require(restart.FramesProcessed == 12 && MediaProbe.Probe(restart.OutputPath).FrameCount == 12,
-            "Cancellation affected dual-pass restart or output frame count.");
-        Console.WriteLine("PASS Dual pass cancellation, restart and frame count");
+            "Cancellation affected three-pass restart or output frame count.");
+        Console.WriteLine("PASS Three-pass cancellation, restart and frame count");
     }
 
     static unsafe void Compare(string log, DlssNrOptions plan)
@@ -156,6 +178,14 @@ internal static class NrPassTests
         Require(!changed.SequenceEqual(stock), "Custom weights did not change B.");
         var ab = Eval(input, plan with { OutputGain = 1 });
         Require(ab.SequenceEqual(Eval(Eval(input, a), custom)), "A to B differs from two independent evaluations.");
+        var third = new NrPassOptions { Preset = DlssNrPreset.Legacy, Style = 1, Intensity = .6f, LocalTone = 1.2f };
+        var aba = Eval(ab, a with { Style = 1, Intensity = .6f, LocalTone = 1.2f });
+        Require(aba.SequenceEqual(Eval(input, plan with { OutputGain = 1, AdditionalPasses = [new(), third] })),
+            "A → B → A order or independent settings lost.");
+        var abab = plan with { OutputGain = 1, AdditionalPasses = [new(), third, new()] };
+        Require(Eval(aba, custom).SequenceEqual(Eval(input, abab)), "A → B → A → B ping-pong failed.");
+        Require(Eval(input, abab with { OutputGain = 0 }, tiled: true).SequenceEqual(input), "Tiled multipass lost input.");
+        Console.WriteLine("PASS Three and four independent passes match sequential GPU runs");
         var ba = Eval(input, custom with { SecondPass = new() { Preset = DlssNrPreset.Legacy } });
         Require(ba.SequenceEqual(Eval(changed, a)), "B to A differs from two independent evaluations.");
         var boosted = Eval(input, plan);

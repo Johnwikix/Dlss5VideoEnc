@@ -192,13 +192,12 @@ PFN_EvaluateFeature g_evaluate_feature = nullptr;
 PFN_ReleaseFeature g_release_feature = nullptr;
 struct NrPass
 {
+    Options look; // Retained across feature recreation for motion guidance.
     NVSDK_NGX_Parameter *params = nullptr;
     NVSDK_NGX_Handle *feature = nullptr;
 };
-NrPass g_passes[2];
-Options g_second;
+std::vector<NrPass> g_passes(1);
 float g_gain = 1;
-bool g_two_passes = false;
 
 #include "model_weights.h"
 
@@ -737,17 +736,22 @@ NVSDK_NGX_Result EvaluatePasses(Slot &slot, bool reset, UINT x = 0, UINT y = 0,
     // Keep the source intact for overlapping tiles and the final output blend.
     auto *last = g_gain == 1 ? slot.output : slot.scratch;
     auto *between = g_gain == 1 ? slot.scratch : slot.output;
-    auto *first = g_two_passes ? between : last;
-    SetEvaluationParameters(g_passes[0].params, g_options, slot, slot.color, first,
-                            reset, x, y, width, height);
-    auto result = SafeEvaluate(slot.list, g_passes[0]);
-    if (NgxSucceeded(result) && g_two_passes)
+    auto *input = slot.color;
+    NVSDK_NGX_Result result = NVSDK_NGX_Result_Success;
+    for (size_t i = 0; i < g_passes.size(); ++i)
     {
-        // The same command list orders both features. Each owns its own history.
-        SetEvaluationParameters(g_passes[1].params, g_second, slot, first, last,
-                                reset, x, y, width, height);
-        result = SafeEvaluate(slot.list, g_passes[1]);
-        if (!NgxSucceeded(result)) Log("NR pass 2 failed: 0x%08X", result);
+        // Work backwards from the required final texture. Never overwrite the original.
+        auto *output = (g_passes.size() - i) % 2 ? last : between;
+        auto &pass = g_passes[i];
+        SetEvaluationParameters(pass.params, i == 0 ? g_options : pass.look, slot,
+                                input, output, reset, x, y, width, height);
+        result = SafeEvaluate(slot.list, pass);
+        if (!NgxSucceeded(result))
+        {
+            Log("NR pass %zu failed: 0x%08X", i + 1, result);
+            return result;
+        }
+        input = output;
     }
     if (NgxSucceeded(result) && g_gain != 1)
         output_gain::Record(slot, x, y, width, height);
@@ -840,7 +844,7 @@ bool CreateFrameResources()
         // Row-pitch and resource alignment padding included conservatively.
         const uint64_t frame = ((uint64_t(g_width) * frame_bpp + 255) / 256 * 256 * g_height + 65535) / 65536 * 65536;
         const uint64_t map = ((uint64_t(g_width) * 4 + 255) / 256 * 256 * g_height + 65535) / 65536 * 65536;
-        const uint64_t slot_gpu = (g_two_passes || g_gain != 1 ? 3 : 2) * frame + (g_config.zero_guidance_fast_path ? 0 : 2 * map);
+        const uint64_t slot_gpu = (g_passes.size() > 1 || g_gain != 1 ? 3 : 2) * frame + (g_config.zero_guidance_fast_path ? 0 : 2 * map);
         const uint64_t reserve = (1536 + (g_options.guidance_mode ? 1024ull : 0ull)) * host_queue::kMiB;
         g_slot_count = host_queue::Limit(g_slot_count, slot_gpu, available, reserve, known);
         MEMORYSTATUSEX ram = {};
@@ -859,7 +863,7 @@ bool CreateFrameResources()
         slot.output = CreateTexture(FrameDxgiFormat(), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         if (slot.color == nullptr || slot.output == nullptr)
             return false;
-        if (g_two_passes || g_gain != 1)
+        if (g_passes.size() > 1 || g_gain != 1)
         {
             slot.scratch = CreateTexture(FrameDxgiFormat(), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
             if (!slot.scratch) return false;
@@ -907,12 +911,13 @@ void ReleaseFeatureResources()
     gpu_frames::Close();
     gpu_flow::Close();
     output_gain::Close();
-    for (int i = 1; i >= 0; --i)
+    for (auto it = g_passes.rbegin(); it != g_passes.rend(); ++it)
     {
-        auto &pass = g_passes[i];
+        auto &pass = *it;
         SafeReleaseFeature(pass.feature);
         if (pass.params) NVSDK_NGX_D3D12_DestroyParameters(pass.params);
-        pass = {};
+        pass.params = nullptr;
+        pass.feature = nullptr;
     }
     for (auto &slot : g_slots)
         ReleaseSlotResources(slot);
@@ -1251,20 +1256,20 @@ bool CreateFeatureResources(UINT width, UINT height, int preset)
         return false;
     }
     Slot &slot = g_slots[0];
-    for (int i = 0; i < (g_two_passes ? 2 : 1); ++i)
+    for (size_t i = 0; i < g_passes.size(); ++i)
     {
         NrPass &pass = g_passes[i];
-        const unsigned model = i == 0 ? g_options.preset : g_second.preset;
+        const unsigned model = i == 0 ? g_options.preset : pass.look.preset;
         auto allocated = NVSDK_NGX_D3D12_AllocateParameters(&pass.params);
         if (!NgxSucceeded(allocated) || !pass.params || !BeginCommands(slot))
         {
-            Log("NR pass %d setup failed (AllocateParameters=0x%08X)", i + 1, allocated);
+            Log("NR pass %zu setup failed (AllocateParameters=0x%08X)", i + 1, allocated);
             ReleaseFeatureResources();
             return false;
         }
         SetCreateParameters(pass.params, model);
         const auto created = SafeCreate(slot.list, pass.params, &pass.feature);
-        Log("CreateFeature(18) pass=%d preset=%u -> 0x%08X feature=%p",
+        Log("CreateFeature(18) pass=%zu preset=%u -> 0x%08X feature=%p",
             i + 1, model, created, static_cast<void *>(pass.feature));
         if (!NgxSucceeded(created) || !pass.feature)
         {
@@ -1518,7 +1523,7 @@ DWORD WINAPI TeardownThread(LPVOID)
     g_initialized = false;
     model_weights::Restore();
     g_gain = 1;
-    g_two_passes = false;
+    g_passes.resize(1);
     RestoreCallerHook();
     Log("Releasing NR device objects");
     ReleaseDeviceObjects();
@@ -1771,7 +1776,27 @@ extern "C" __declspec(dllexport) int dlssnr_init(
     return 1;
 }
 
-// Called once after init and before feature creation. Recreating for motion keeps this plan.
+// Only append while there are no features or in-flight command lists.
+extern "C" __declspec(dllexport) int dlssnr_append_pass(
+    int preset, int style, float intensity, float tone, float structure, float skin, int mask)
+{
+    if (!g_initialized || g_ready || preset < 0 || preset > 2) return 0;
+    if (preset == 2 && !FindResourceW(g_runtime, L"WEIGHTS_CC_SMALL_FP8", MAKEINTRESOURCEW(10)))
+        return 0;
+    try { g_passes.emplace_back(); }
+    catch (...) { Log("Cannot allocate NR pass configuration"); return 0; }
+    auto &look = g_passes.back().look;
+    look.preset = preset;
+    look.style = style;
+    look.intensity = intensity;
+    look.local_tone = tone;
+    look.local_struct = structure;
+    look.skin_struct = skin;
+    look.use_auto_mask = mask != 0;
+    return 1;
+}
+
+// Keep the original two-pass entry point for older clients.
 extern "C" __declspec(dllexport) int dlssnr_configure_passes(
     float gain, int second, int style, float intensity, float tone, float structure, float skin,
     int mask, const wchar_t *weights)
@@ -1786,14 +1811,8 @@ extern "C" __declspec(dllexport) int dlssnr_configure_passes(
     }
     if (weights && *weights && !model_weights::Apply(weights)) return 0;
     g_gain = gain;
-    g_two_passes = second != 0;
-    g_second.preset = second;
-    g_second.style = style;
-    g_second.intensity = intensity;
-    g_second.local_tone = tone;
-    g_second.local_struct = structure;
-    g_second.skin_struct = skin;
-    g_second.use_auto_mask = mask != 0;
+    g_passes.resize(1);
+    if (second && !dlssnr_append_pass(second, style, intensity, tone, structure, skin, mask)) return 0;
     Log("NR output gain=%.3f pass2=%d", gain, second);
     return 1;
 }

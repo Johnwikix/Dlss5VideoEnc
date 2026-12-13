@@ -7,8 +7,13 @@ public sealed record DlssNrOptions
 {
     /// <summary>NR model selected at feature creation. Defaults to the 310.8 legacy model; Auto follows the runtime.</summary>
     public DlssNrPreset Preset { get; init; } = DlssNrPreset.Legacy;
-    /// <summary>Null keeps the original single-pass path.</summary>
-    public NrPassOptions? SecondPass { get; init; }
+    /// <summary>Ordered passes after the first. Copied when normalizing a session.</summary>
+    public NrPassOptions[] AdditionalPasses { get; init; } = [];
+    public NrPassOptions? SecondPass
+    {
+        get => AdditionalPasses.FirstOrDefault();
+        init => AdditionalPasses = value == null ? [] : [value, .. AdditionalPasses.Skip(1)];
+    }
     /// <summary>Scale the final correction relative to the source, before temporal stabilization.</summary>
     public float OutputGain { get; init; } = 1;
     /// <summary>Optional NRWD v1 difference file for every B pass in this session.</summary>
@@ -61,7 +66,6 @@ public sealed record GpuAdapter
 public sealed class DlssNrHost : IDisposable
 {
     private const string DllName = "dlssnr_host_v2.dll";
-    private const int NvidiaVendorId = 0x10DE;
     private const uint AdapterSoftware = 1u;
     private const uint AdapterD3D12Level11 = 2u;
 
@@ -98,6 +102,10 @@ public sealed class DlssNrHost : IDisposable
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern int dlssnr_configure_passes(float gain, int second, int style, float intensity,
         float tone, float structure, float skin, int mask, [MarshalAs(UnmanagedType.LPWStr)] string weights);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int dlssnr_append_pass(int preset, int style, float intensity,
+        float tone, float structure, float skin, int mask);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern void dlssnr_set_options(int preset, int style, float intensity,
@@ -168,6 +176,9 @@ public sealed class DlssNrHost : IDisposable
 
     /// <summary>列出可用图形适配器（无需初始化 NGX）。用完即卸载宿主，进程退出不残留驱动线程。</summary>
     public static IReadOnlyList<GpuAdapter> EnumerateAdapters(string hostDllPath)
+        => EnumerateHardware(hostDllPath).Where(a => a.IsNvidia).ToArray();
+
+    internal static IReadOnlyList<GpuAdapter> EnumerateHardware(string hostDllPath)
     {
         var library = LoadHost(hostDllPath);
         try
@@ -192,7 +203,7 @@ public sealed class DlssNrHost : IDisposable
                     for (var index = 0; index < Math.Min(returned, count); index++)
                     {
                         var item = &pointer[index];
-                        if (item->VendorId != NvidiaVendorId || (item->Flags & AdapterSoftware) != 0 ||
+                        if ((item->Flags & AdapterSoftware) != 0 ||
                             (item->Flags & AdapterD3D12Level11) == 0)
                             continue;
                         records.Add(new GpuAdapter
@@ -260,21 +271,35 @@ public sealed class DlssNrHost : IDisposable
             {
                 if (!NativeLibrary.TryGetExport(library, nameof(dlssnr_configure_passes), out _))
                     throw new NotSupportedException("当前 NR 宿主不支持双遍、输出增强或自定义权重，请更新 dlssnr_host_v2.dll。");
-                var second = options.SecondPass;
+                var second = options.SecondPass is { Preset: not DlssNrPreset.Auto } p ? p : null;
+                int configured = second == null ? 0 : 1;
+                if (options.AdditionalPasses.Length > configured &&
+                    !NativeLibrary.TryGetExport(library, nameof(dlssnr_append_pass), out _))
+                    throw new NotSupportedException("当前 NR 宿主不支持此多遍配置，请更新 dlssnr_host_v2.dll。");
                 if (dlssnr_configure_passes(options.OutputGain, (int?)second?.Preset ?? 0, second?.Style ?? 0,
                     second?.Intensity ?? 1, second?.LocalTone ?? 1, second?.LocalStructure ?? 1,
                     second?.SkinStructure ?? .5f, second?.UseAutoMask == true ? 1 : 0, options.WeightsB) == 0)
                     throw new InvalidOperationException("NR 配置失败，请检查 B 权重与运行库是否匹配。\n" + ReadLogTail(logPath, 900));
+                for (int i = configured; i < options.AdditionalPasses.Length; i++)
+                {
+                    var pass = options.AdditionalPasses[i];
+                    if (dlssnr_append_pass((int)pass.Preset, pass.Style, pass.Intensity, pass.LocalTone,
+                        pass.LocalStructure, pass.SkinStructure, pass.UseAutoMask ? 1 : 0) == 0)
+                        throw new InvalidOperationException($"NR 第 {i + 2} 遍配置失败，请检查模型和运行库。");
+                }
             }
             if (dlssnr_create_feature(width, height, (int)options.Preset) == 0)
             {
                 var tail = ReadLogTail(logPath, 1200);
-                throw new InvalidOperationException("创建 Feature 18 失败。dlss_run.log 末尾：\n" + tail);
+                throw new InvalidOperationException("创建 Feature 18 失败，请检查运行库及可用显存，或减少 NR 遍数。dlss_run.log 末尾：\n" + tail);
             }
             PipelineLog.Info($"NGX NR 会话已创建: {width}×{height} hdr={hdr} tiling={tiling}");
             PipelineLog.Info($"NR 模型预设: {options.Preset} ({(int)options.Preset})");
-            if (options.SecondPass is { } pass)
-                PipelineLog.Info($"NR 第二遍: {pass.Preset} · 强度 {pass.Intensity} · 色调 {pass.LocalTone} · 结构 {pass.LocalStructure}");
+            for (int i = 0; i < options.AdditionalPasses.Length; i++)
+            {
+                var pass = options.AdditionalPasses[i];
+                PipelineLog.Info($"NR 第 {i + 2} 遍: {pass.Preset} · 强度 {pass.Intensity} · 色调 {pass.LocalTone} · 结构 {pass.LocalStructure}");
+            }
             if (options.OutputGain != 1) PipelineLog.Info($"NR 输出增强: {options.OutputGain}×");
             if (options.WeightsB.Length != 0) PipelineLog.Info($"NR B 权重已加载: {options.WeightsB}");
             PipelineLog.Info($"NR 连续历史: {options.ContinuousHistory}; 光流运动矢量: {options.MotionGuidance}; 修正量累积: {options.TemporalStabilization}");
@@ -290,14 +315,14 @@ public sealed class DlssNrHost : IDisposable
 
     private DlssNrOptions _options = new();
 
-    /// <summary>更新第一遍外观。更改模型、权重、第二遍或输出增强需要重建会话。</summary>
+    /// <summary>更新第一遍外观。更改模型、权重、后续遍次或输出增强需要重建会话。</summary>
     public void UpdateOptions(DlssNrOptions options)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         options = NormalizeOptions(options);
-        if (options.Preset != _options.Preset || options.SecondPass != _options.SecondPass ||
+        if (options.Preset != _options.Preset || !options.AdditionalPasses.SequenceEqual(_options.AdditionalPasses) ||
             options.OutputGain != _options.OutputGain || options.WeightsB != _options.WeightsB)
-            throw new InvalidOperationException("更改 NR 模型、第二遍、输出增强或权重需要重新创建 NR 会话。");
+            throw new InvalidOperationException("更改 NR 模型、后续遍次、输出增强或权重需要重新创建 NR 会话。");
         _options = options;
         dlssnr_set_options((int)options.Preset, options.Style, options.Intensity,
             options.LocalTone, options.LocalStructure, options.SkinStructure,
@@ -347,15 +372,16 @@ public sealed class DlssNrHost : IDisposable
     internal static DlssNrOptions NormalizeOptions(DlssNrOptions options)
     {
         var preset = Enum.IsDefined(options.Preset) ? options.Preset : DlssNrPreset.Legacy;
-        var second = options.SecondPass?.Normalize();
+        var additional = options.AdditionalPasses.Length == 0 ? options.AdditionalPasses
+            : Array.ConvertAll(options.AdditionalPasses, pass => pass.Normalize());
         var weights = string.IsNullOrWhiteSpace(options.WeightsB) ? "" : Path.GetFullPath(options.WeightsB.Trim());
-        if (weights.Length != 0 && preset == DlssNrPreset.Legacy && second?.Preset != DlssNrPreset.Lightweight)
+        if (weights.Length != 0 && preset == DlssNrPreset.Legacy && additional.All(p => p.Preset == DlssNrPreset.Legacy))
             throw new ArgumentException("自定义 B 权重需要至少一遍使用 B 或自动预设。");
         if (weights.Length != 0 && !Path.GetExtension(weights).Equals(".diff", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("请选择解压后的 B 模型 .diff 文件。");
         return options with
         {
-            Preset = preset, SecondPass = second, WeightsB = weights,
+            Preset = preset, AdditionalPasses = additional, WeightsB = weights,
             OutputGain = Math.Min(2, NormalizeStrength(options.OutputGain, 1)),
             Intensity = NormalizeStrength(options.Intensity, 1),
             LocalTone = NormalizeStrength(options.LocalTone, 1),

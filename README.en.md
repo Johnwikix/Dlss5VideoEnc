@@ -47,7 +47,22 @@
 
 Both editions are produced by `tools\package.ps1` as a complete `win-x64` payload in a timestamped `dist\` folder. If no prebuilt package is published, follow the Build section below. NVIDIA runtimes, FFmpeg shared libraries and ONNX models under `runtime\` are large and license-restricted, so **they are not tracked in Git** — fetch them as described in "Runtime & Model Preparation".
 
-DLSS NR, RTX Video VSR and NVIDIA optical-flow interpolation all require an **NVIDIA RTX GPU**; AMD / Intel support is limited to FFmpeg AMF / QSV encoding, and the OpenDLSS-NR backend is not integrated. Unsigned MSIX packages cannot be installed: use `-CreateTestCertificate`, import the `.cer` into Trusted Root Certification Authorities, then install.
+Unsigned MSIX packages require a trusted signature. Use `-CreateTestCertificate`, then import the `.cer` into Trusted Root Certification Authorities before installing.
+
+### GPU availability
+
+The workbench detects adapters and opens hardware encoders for each codec at startup. It dims unavailable modules, disables unsupported choices within shared controls and falls back to software encoding when the selected backend is unavailable. Mixed systems can expose several encoders.
+
+| Feature | Requirements |
+| --- | --- |
+| Video conversion, audio, filters, GIF | CPU and the bundled FFmpeg libraries |
+| H.264, HEVC, AV1 hardware encoding | NVIDIA NVENC, Intel QSV or AMD AMF, checked per codec |
+| Hardware decoding | NVIDIA NVDEC. Auto can fall back to CPU at the first frame. |
+| DLSS NR and still images | NVIDIA RTX, NR host and a compatible runtime. Motion guidance and fine matching are checked separately. |
+| RTX Video super resolution and forced HDR | Separate RTX Video and driver checks. Forced HDR also needs a 10-bit encoder and is disabled with RIFE. |
+| Interpolation | A successful NVIDIA Vulkan optical flow trial, or RTX on Windows 11 24H2 or later with the RIFE model and the Windows ML NVIDIA TensorRT RTX provider |
+
+RIFE stays disabled during the background Windows ML provider check. Other features remain available. Input format, frame size, model compatibility and available memory are checked during processing. Run the test executable with `--detect` for the detected capabilities.
 
 <br>
 
@@ -72,7 +87,7 @@ Anti-flicker accumulation stores the signed correction "NR output − NR input" 
 - ⚡ **CUDA GPU temporal processing** runs grayscale conversion, motion-vector expansion, confidence filtering and correction accumulation on CUDA for SDR and HDR with optical flow enabled. NVOFA estimates the flow. NR and CUDA share RGBA8 or RGBA16F frames, and motion fields and history stay on the GPU. Compatibility decode, SR and encode interfaces still pass host frames. The compatibility path covers disabled optical flow, older hosts and unavailable interop. Use `--gpu-temporal 0` to compare paths with the same settings
 - HDR with fine optical flow and continuous history can prepare the next frame while NR and correction history process the current frame, when the required GPU buffers are available. Each stage processes source frames in order. Use `--nr-queue 0` to compare the serial GPU path
 - 🎛️ **Independent toggles**: the GUI's "Optical flow motion vectors" and "NR continuous history" are checked by default and persisted. Disabling optical flow keeps static-region accumulation; disabling continuous history resets NR every frame and stops correction accumulation. Core exposes `MotionGuidance`, `ContinuousHistory` and `TemporalStabilization` separately. "Fine motion matching" (`FineMotion` / `--fine-motion 1`) requests a finer grid, is off by default, and falls back automatically when unsupported. To compare against the original zero-motion path use `--temporal 0 --motion-guidance 0`
-- 📐 **Model intensity** ranges from 0 to 5× independently for each pass. Both default to 1×, and the workbench sliders move in 0.1× steps. Local tone, local structure and skin structure keep the 0–5× range. Intensity above 1× may leave the image unchanged. To amplify the result, adjust output gain separately (0–2×).
+- 📐 **Model intensity** ranges from 0 to 5× independently for each pass. Each defaults to 1×, and the workbench sliders move in 0.1× steps. Local tone, local structure and skin structure keep the 0–5× range. Intensity above 1× may leave the image unchanged. To amplify the result, adjust output gain separately (0–2×).
 - 🔍 **Fallbacks & limits**: when the optical-flow interface is unavailable or does not support the input size, static-region accumulation is used automatically and the actual path is reported in the log. This processing adds transcode time and reduces flicker, but wrong flow and scenes without real depth can still show residual artifacts
 
 The approach follows [Magpie's temporal stabilization](https://github.com/SAOG0721/Magpie/blob/experimental/src/Magpie.Core/DLSSNRTemporal.cpp); see the [NR temporal fix](docs/DLSSNR_TEMPORAL_FIX.md), [GPU temporal report](docs/GPU_TEMPORAL_2026-10-25.md) and [strength & motion fix record](docs/NR_STRENGTH_AND_MOTION.md).
@@ -101,20 +116,20 @@ Selecting "Force HDR10 / PQ" for an SDR source performs real mapping through NVI
 
 The driver interface needs no RTX Video SDK but requires a TrueHDR-capable NVIDIA RTX GPU / driver and this project's native host. `native\vsr_host\build-hdr.bat` (also run by `build.bat`) produces `runtime\driver_hdr_host.dll`, which the packaging script ships. Unsupported initialization or frame failures raise explicit errors, and the preview keeps showing the SDR frame stage. See the [driver HDR integration record](docs/SMOOTH_MOTION_RTX_HDR.md) for the implementation, color conventions and validation.
 
-### 🎛️ DLSS NR weights, second pass and output gain
+### 🎛️ DLSS NR weights, multiple passes and output gain
 
 The default is **one pass of A, built-in weights and 1× gain**. Changes apply to the next queue run. For source builds, run `native\build-host.bat` to update `runtime\dlssnr_host_v2.dll`. Older hosts can still run the default configuration.
 
 - **B model weights** include StrongB-FF7R-1250 and RealPhoto-R7-EMA500 in both the portable ZIP and MSIX. On 310.9.16, choose B or Auto and select a set in the B model weights dropdown. Both sets are for non-commercial use only, as specified in the [OptiScaler-F5 v0.1.42 release notes](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42). The package includes the original README and checksums under `runtime/nr_weights` and the credits in `licenses/OptiScaler-F5-NR-Weights-NOTICE.txt`.
 - The workbench stores bundled selections relative to the active runtime so they survive moving a portable folder or updating MSIX. External files keep their absolute paths. You can add `nr_weights/<set>/WEIGHTS_CC_SMALL_FP8.*.diff` under `mods` or the NR directory chosen in Settings, or select a file manually.
-- Both B passes share the selected weights. A always uses its built-in weights. The host loads NRWD v1 in memory and checks the length and CRC32 of both the base and reconstructed weights. The DLL on disk stays intact. Missing, damaged or incompatible files produce an error. With A only, the workbench ignores saved B weights and an explicit CLI weight argument produces an error.
-- **Second pass** accepts Off, A or B. The second NGX feature receives the first pass output for the same frame. Each has its own history and both reset on a scene cut. The second pass has independent style, intensity, tone, structure, skin and auto-mask controls. It costs extra GPU time and memory.
+- All B passes share the selected weights. A always uses its built-in weights. The host loads NRWD v1 in memory and checks the length and CRC32 of both the base and reconstructed weights. The DLL on disk stays intact. Missing, damaged or incompatible files produce an error. With A only, the workbench ignores saved B weights and an explicit CLI weight argument produces an error.
+- **NR passes** can be added, removed and moved up or down. Keep at least one pass or turn NR off. Each pass takes the preceding result and has its own Auto/A/B preset, style, intensity, tone, structure, skin, auto-mask and NGX history. Scene cuts reset all histories. There is no fixed limit. Each pass costs GPU memory and processing time. Legacy second-pass settings load automatically.
 - **Output gain** scales the difference between the original NR input and the final pass on the GPU before temporal stabilization. 0× keeps the NR input, 1× keeps the model result, and 1–2× adds a capped correction. Try 1.2× first and check edges for halos and color shifts.
 
-The CLI and app `--autorun` share `--intensity 0..5` (first pass), `--nr-weights-b`, `--nr-gain 0..2` and `--nr-pass2 off|a|b`. Second-pass options are `--nr-pass2-style 0|1|2`, `--nr-pass2-intensity 0..5`, `--nr-pass2-tone`, `--nr-pass2-structure`, `--nr-pass2-skin` (each 0–5) and `--nr-pass2-mask 0|1`. Setting a second-pass parameter on its own enables B. For StrongB alone, use `--nr-preset b` and omit second-pass arguments.
+The CLI and app `--autorun` use `--nr-preset` and `--intensity 0..5` for the first pass. Number subsequent passes consecutively from 2 with `--nr-passN auto|a|b|off`. Append `-style 0|1|2`, `-intensity`, `-tone`, `-structure`, `-skin` (each 0–5) or `-mask 0|1` to the numbered flag. A new pass defaults to B. `off` removes that pass and all following passes. `--nr-weights-b` and `--nr-gain 0..2` apply to the whole chain.
 
 ```powershell
-dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 --output nr.mp4 --nr-preset a --nr-pass2 b --nr-pass2-intensity 0.6 --nr-weights-b "mods/nr_weights/StrongB-FF7R-1250/WEIGHTS_CC_SMALL_FP8.B363EDC9.diff" --nr-gain 1.2
+dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 --output nr.mp4 --nr-preset a --nr-pass2 b --nr-pass2-intensity 0.6 --nr-pass3 a --nr-pass3-style 1 --nr-weights-b "mods/nr_weights/StrongB-FF7R-1250/WEIGHTS_CC_SMALL_FP8.B363EDC9.diff" --nr-gain 1.2
 ```
 
 ### 🗃️ DLSS NR Runtime & Model Preset
@@ -125,7 +140,7 @@ The "NR Model Preset" selects a model within the same DLL. The host receives `0 
 
 The "Auto" resolution chain stops at the first hit: `DLSS5_NR_RUNTIME_DLL` → `mods` override → `DLSS5_GPU_SERIES` folder → **root active version `runtime\nvngx_dlssnr.dll`** → generation-matched `nr\` variants (only when the root file is absent) → the lowest version under `nr\`. Generation matching identifies the RTX 20/30/40/50 generation from the NVIDIA adapter with the most VRAM (by PCI device ID range), considers only folders whose names declare support for that generation, and prefers **lower versions** (unknown versions last). With NR disabled no DLL is resolved or loaded.
 
-The host releases both features on a worker thread and calls the runtime’s per-device `NVSDK_NGX_D3D12_Shutdown1` before unloading the DLL when available. If the three-second watchdog expires, completed output stays intact. Restart the app before starting another NR session.
+The host releases all features on a worker thread and calls the runtime’s per-device `NVSDK_NGX_D3D12_Shutdown1` before unloading the DLL when available. If the three-second watchdog expires, completed output stays intact. Restart the app before starting another NR session.
 
 The current `runtime` contains one NR DLL, the 310.9.16 community build. Preset A remains the default after removing the 310.8 DLLs.
 
@@ -174,7 +189,7 @@ To add an NR version yourself, place the DLL at `runtime\nr\<any name>\nvngx_dls
 | Category | Capability | Description | Algorithm / Implementation | Main Dependency |
 | :--- | :--- | :--- | :--- | :--- |
 | Decode | NVDEC / software decode | Auto (NVDEC first), forced NVDEC, CPU; full fallback on first-frame failure | FFmpeg hardware frames + CUDA surface readback, no mixed timing history | FFmpeg / NVDEC |
-| Denoise | DLSS NR | A / B / Auto, custom B weights, optional second pass, 0–2× gain | In-process NGX session | `nvngx_dlssnr.dll` / `dlssnr_host_v2.dll` |
+| Denoise | DLSS NR | A / B / Auto, custom B weights, ordered passes, 0–2× gain | In-process NGX session | `nvngx_dlssnr.dll` / `dlssnr_host_v2.dll` |
 | Temporal | Optical flow & history | Motion-aligned corrections, scene-cut reset, CUDA GPU temporal processing | NVIDIA Optical Flow API + NVOFA + D3D12 / CUDA shared buffers | NVOFA / CUDA |
 | Super resolution | RTX Video VSR | Off / 2× / 4×, NR-first or SR-first | RTX Video SDK backend + separate worker process + shared GPU textures | `vsr_host.dll` / `nvngx_vsr.dll` / `vsr_encoder.dll` |
 | Interpolation | NVIDIA Vulkan optical flow | 2× / 4× / 6×, SDR and 16-bit HDR, 10-bit output | `fruc_vulkan` / `VK_NV_optical_flow`, in-process DLL calls | Custom FFmpeg / Vulkan |
@@ -210,7 +225,7 @@ From left to right: main window with the DLSS NR panel and live side-by-side pre
 ### Prerequisites
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/) and Windows 10 19041 or later (RIFE requires Windows 11 24H2+)
-- An NVIDIA RTX GPU with a recent driver; DLSS NR / VSR / NVIDIA optical-flow interpolation cannot be substituted with AMD / Intel
+- An NVIDIA RTX GPU with a recent driver for DLSS NR, RTX Video and RIFE. See [GPU availability](#gpu-availability) for CPU, AMD and Intel options.
 - A custom FFmpeg master build with the `fruc_vulkan` filter (`tools\prepare-ffmpeg.ps1` downloads and verifies a pinned version), plus matching FFmpeg shared libraries and license files
 - Optional: RTX Video SDK 1.1 (`NV_RTX_VIDEO_SDK`) for 2×/4× super resolution and TrueHDR; VS 2026 and Windows SDK BuildTools (`makeappx.exe` / `signtool.exe`) for MSIX
 - PowerShell 5.1 / 7. `tools\*.ps1` contains Chinese comments and strings, so scripts invoked by WinPS 5.1 **must be saved as UTF-8 with BOM**
@@ -249,6 +264,8 @@ When `dotnet build` cannot find VS's DesktopBridge targets, the WAP project impo
 # 28 CPU regressions and automatic NR runtime detection
 dotnet run --project tests/Dlss5Demo.Tests -c Release
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --detect
+# Compare VSR Q1 and Q4 RGB output at 2× and 4× against repeated Q4
+dotnet run --project tests/Dlss5Demo.Tests -c Release -- --vsr-effect
 # RTX GPU checks: flow direction / units, HDR to SDR session switching
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --gpu
 # 310.9.16 passes, weights, gain, cancellation, restart and queue parity with at least 12 frames
