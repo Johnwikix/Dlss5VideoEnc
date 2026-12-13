@@ -16,6 +16,8 @@ public sealed record VideoInfo
     public long FrameCount { get; init; }
     public double DurationSeconds { get; init; }
     public bool HasAudio { get; init; }
+    public int AudioTrackCount { get; init; }
+    public int SubtitleCount { get; init; }
     public string AudioCodec { get; init; } = "";
     public string ColorPrimaries { get; init; } = "";
     public string ColorTransfer { get; init; } = "";
@@ -66,17 +68,20 @@ public static unsafe class MediaProbe
                 NativeVideo.Check(opened, $"打开输入（{Path.GetFileName(mediaPath)}）");
             NativeVideo.Check(ffmpeg.avformat_find_stream_info(format, null), "读取流信息");
 
-            AVStream* videoStream = null;
+            var best = ffmpeg.av_find_best_stream(format, AVMediaType.AVMEDIA_TYPE_VIDEO, -1, -1, null, 0);
+            AVStream* videoStream = best >= 0 ? format->streams[best] : null;
             var audioCodec = "";
-            var hasAudio = false;
+            int audioTracks = 0, subtitles = 0;
+            var defaultAudio = ffmpeg.av_find_best_stream(format, AVMediaType.AVMEDIA_TYPE_AUDIO, -1, -1, null, 0);
             for (uint i = 0; i < format->nb_streams; i++)
             {
                 var stream = format->streams[i];
                 var type = stream->codecpar->codec_type;
-                if (type == AVMediaType.AVMEDIA_TYPE_VIDEO && videoStream == null) videoStream = stream;
-                else if (type == AVMediaType.AVMEDIA_TYPE_AUDIO && !hasAudio)
+                if (type == AVMediaType.AVMEDIA_TYPE_SUBTITLE) subtitles++;
+                if (type != AVMediaType.AVMEDIA_TYPE_AUDIO) continue;
+                audioTracks++;
+                if (i == defaultAudio || audioTracks == 1)
                 {
-                    hasAudio = true;
                     audioCodec = ffmpeg.avcodec_get_name(stream->codecpar->codec_id) ?? "";
                 }
             }
@@ -100,7 +105,9 @@ public static unsafe class MediaProbe
                 FrameRate = $"{rate.num}/{rate.den}",
                 FrameCount = videoStream->nb_frames > 0 ? videoStream->nb_frames : 0,
                 DurationSeconds = duration,
-                HasAudio = hasAudio,
+                HasAudio = audioTracks > 0,
+                AudioTrackCount = audioTracks,
+                SubtitleCount = subtitles,
                 AudioCodec = audioCodec,
                 ColorPrimaries = ffmpeg.av_color_primaries_name(par->color_primaries) ?? "",
                 ColorTransfer = ffmpeg.av_color_transfer_name(par->color_trc) ?? "",

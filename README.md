@@ -70,7 +70,27 @@ Windows ML 提供程序在后台继续检测，期间 RIFE 暂时置灰，其他
 
 ### 🎬 视频转码与编码
 
-- 🎞️ **编码与容器**：默认 `hevc_nvenc`，支持 `h264_nvenc` / `av1_nvenc` 等 NVENC 编码，软件 `libx264` / `libx265` / `libsvtav1` / `libvpx-vp9`，以及 AMD AMF / Intel QSV 后端；音频可复制或重编码，支持码率、增益、双遍编码与软件编码回退
+#### 非 RTX 设备与纯 CPU 转码
+
+工作台按显卡和编码器可用性选择后端。没有可用的 NVENC 时，默认转到 CPU，也可手选检测通过的 Intel QSV 或 AMD AMF。CLI 和应用的 `--autorun` 在未识别 RTX 或缺少 NR 宿主时默认使用软件解码、`libx265` 和关闭 NR。也可以在任意机器指定 `--cpu 1`，跳过显卡探测并禁用 GPU 增强。视频直转只需匹配的六个 FFmpeg 共享库，可通过 `DLSS5_RUNTIME_DIR` 指向该目录。图片增强仍需 RTX 和 NR。
+
+```powershell
+# 保留所有音轨、语言和内嵌字幕，视频按源时间戳输出
+dotnet run --project src/Dlss5Demo.Cli -c Release -- in.mkv --cpu 1 --encoder libx265 --quality 21 --audio-track all --subtitles 1 --output archive.mkv
+# 处理目录，等比缩放到 1080p 范围，按 24 fps 输出
+dotnet run --project src/Dlss5Demo.Cli -c Release -- D:\Input --output-dir D:\Out --cpu 1 --encoder libx264 --bitrate 4500 --two-pass 1 --fit 1920x1080 --fps 24 --audio aac --audio-bitrate 192
+# 发布版桌面程序无界面运行，选择第二条音轨
+.\Dlss5VideoEnc.exe --autorun in.mkv out.mp4 --cpu 1 --encoder libx264 --audio-track 2 --audio aac --gain -3
+```
+
+- 关闭 NR、超分、补帧和驱动 HDR 映射后，解码帧直接经过滤镜和编码器。跟随源帧率时，MP4/MKV/MOV 下的 AVC、HEVC 等保留可变帧间隔、像素宽高比和容器支持的旋转标记。奇数宽高补到偶数。HEVC、AV1、VP9 支持保留 10 位 HDR，直转为 H.264、MPEG-4、GIF 或指定 `--hdr sdr` 时将 HDR 映射为 BT.709 SDR。MP4/MOV 写文件尾时把索引移到文件开头。
+- `--container mp4|mkv|mov|avi|gif` 默认随输出扩展名，无指定时为 MP4。CLI 默认在源目录生成 `文件名_dlss5` 并避开已有名称。`--preset p1|p3|p5|p7` 从快到慢，`--quality 0..51` 为质量模式，`--bitrate` 改用目标码率（kbps）。`libx264` 和 `libx265` 两遍直转会重读输入，只写临时统计文件。CLI 使用 `--two-pass 1`，桌面程序沿用无参数的 `--two-pass`。
+- 工作台「音频与字幕」对应 `--audio-track default|all|序号`（从 1 开始），`--audio copy|aac|mp3|opus|vorbis|flac|ac3|none`，`--audio-bitrate 32..512`（kbps），重编码增益 `--gain -30..30`（dB）和 `--subtitles 1`。默认复制一条首选音轨，关闭字幕。多条音轨共用编码参数，保留语言、标题和时差。字幕只复制，建议用 MKV。GIF 不含音轨和字幕。
+- 指定的音轨不存在、复制格式不兼容、强制硬件编码或强制 NVDEC 不可用时，该项报错并清理未完成文件。CLI 继续下一项，全部成功返回 0，失败返回 1，Ctrl+C 返回 130。取消后已封装的片段会单独保留。
+
+#### 编码与增强
+
+- 🎞️ **编码与容器**：可用的 RTX 设备默认 `hevc_nvenc`，支持 `h264_nvenc` / `av1_nvenc` 等 NVENC 编码，软件 `libx264` / `libx265` / `libsvtav1` / `libvpx-vp9`，以及 AMD AMF / Intel QSV 后端；音频可复制或重编码，支持码率、增益、双遍编码与软件编码回退
 - 🧩 **NVDEC 硬件解码**：自动（优先 NVDEC）、强制 NVDEC、CPU 软件解码三档，GUI、CLI 与批处理入口共用同一实现。默认自动；CLI 用 `--decoder auto|nvdec|cpu`，`--decode-device 0` 指定 CUDA 设备。实际收到 CUDA 硬件表面的首帧后日志才报告 NVDEC 已确认；主机路径在回读成功后确认。自动模式在首帧初始化失败时重新从头软件解码，已经交付帧后遇到错误则停止，不混用两种后端的时序历史
 - 🌈 **HDR 全链路**：HDR 源用 zscale 解码为 RGBA16F，NR 与历史累积保留浮点像素，VSR 使用 10-bit RGB 纹理并输出 RGBA16F，最后转回 10-bit RGBA 交给编码器；PQ / HLG / AV1 HDR 均已实测
 - 🔒 **输出保护**：工作台将产物保存到源文件同目录，默认遇到同名文件或目录时追加 `_1`、`_2` 后缀。重跑时可勾选「覆盖上次输出」，转码成功后才替换该队列项上次生成的同格式文件
@@ -274,7 +294,9 @@ dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 --output output.m
 ### 调试运行与回归
 
 ```powershell
-# CPU 回归（28 项）与自动运行库探测
+# VFR、多音轨、字幕、重采样和两遍直转（PATH 需要 ffmpeg 和 ffprobe）
+dotnet run --project tests/Dlss5Demo.Tests -c Release -- --direct
+# CPU 回归（34 项）与自动运行库探测
 dotnet run --project tests/Dlss5Demo.Tests -c Release
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --detect
 # 对比 2× 和 4× 超分的 Q1、Q4 与重复 Q4 的 RGB 像素

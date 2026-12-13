@@ -52,6 +52,8 @@ public sealed class AppSettings
     public int DecodeModeIndex { get; set; }
     public int EncoderPresetIndex { get; set; } = 2;
     public int AudioIndex { get; set; }
+    public int AudioTrack { get; set; }
+    public bool CopySubtitles { get; set; }
     public int Quality { get; set; } = 19;
     public int HdrIndex { get; set; }
     public int FpsIndex { get; set; }

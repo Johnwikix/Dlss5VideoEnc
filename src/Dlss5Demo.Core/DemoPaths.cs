@@ -105,7 +105,7 @@ public static class DemoPaths
         if (!string.IsNullOrWhiteSpace(environment))
             candidates.Add(environment);
 
-        // Either host identifies a runtime directory; VSR-only installs need no NR binaries.
+        // CPU-only installations can contain just the shared FFmpeg libraries.
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         for (var current = directory; current != null; current = current.Parent)
             candidates.Add(Path.Combine(current.FullName, "runtime"));
@@ -113,7 +113,8 @@ public static class DemoPaths
 
         foreach (var candidate in candidates)
         {
-            if (File.Exists(Path.Combine(candidate, "dlssnr_host_v2.dll"))
+            if (File.Exists(Path.Combine(candidate, "avcodec-63.dll"))
+                || File.Exists(Path.Combine(candidate, "dlssnr_host_v2.dll"))
                 || File.Exists(Path.Combine(candidate, "vsr_host.dll"))
                 || File.Exists(Path.Combine(candidate, "driver_hdr_host.dll"))
                 || File.Exists(Path.Combine(candidate, "rife_v4.25_lite_v2.onnx"))

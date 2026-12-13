@@ -139,7 +139,7 @@ public static partial class DlssVideoPipeline
 
         if (options.MaxFrames is <= 0) throw new ArgumentOutOfRangeException(nameof(options.MaxFrames));
         options = NormalizeHdrOptions(options);
-        var video = MediaProbe.Probe(inputPath);
+        var video = await Task.Run(() => MediaProbe.Probe(inputPath), cancellationToken).ConfigureAwait(false);
         ValidateDecodeOptions(options, video);
         ValidateDriverHdrOutput(options, video);
         if (options.EnableInterpolation && video.FrameCount == 0
@@ -148,7 +148,14 @@ public static partial class DlssVideoPipeline
         var scale = RtxVideoSuperResolutionHost.NormalizeScale(options.SuperResolutionScale);
         var plan = CreateProcessingPlan(video, scale, options.Video.PreserveHdr, !options.EnableNr || options.NrBeforeSuperResolution);
         options = NormalizeOutputScale(options, plan.ProcessWidth, plan.ProcessHeight);
-        if ((plan.SourceWidth & 1) != 0 || (plan.SourceHeight & 1) != 0)
+        var profile = options.Video;
+        if (profile.CropEnabled && (profile.CropLeft < 0 || profile.CropRight < 0 || profile.CropTop < 0 || profile.CropBottom < 0 ||
+            (long)profile.CropLeft + profile.CropRight >= plan.ProcessWidth || (long)profile.CropTop + profile.CropBottom >= plan.ProcessHeight))
+            throw new ArgumentException($"裁剪范围超出画面尺寸 {plan.ProcessWidth}×{plan.ProcessHeight}。");
+        if (!double.IsFinite(profile.AudioGainDb) || Math.Abs(profile.AudioGainDb) > 30)
+            throw new ArgumentException("音频增益必须在 -30 到 30 dB 之间。");
+        bool direct = !options.EnableNr && scale == 1 && !options.EnableInterpolation && !NeedsDriverHdr(options, video);
+        if (!direct && ((plan.SourceWidth & 1) != 0 || (plan.SourceHeight & 1) != 0))
             throw new NotSupportedException($"暂不支持奇数尺寸视频（当前 {plan.SourceWidth}x{plan.SourceHeight}）。");
 
         if (options.EnableInterpolation)
@@ -174,13 +181,15 @@ public static partial class DlssVideoPipeline
         outputPath = outputOwnership.Path;
         try
         {
-            var result = await EncodeVideoAsync(inputPath, outputPath, options, video, plan, progress,
+            var result = direct
+                ? await Task.Run(() => RunDirect(inputPath, outputPath, options, video, progress, cancellationToken), cancellationToken).ConfigureAwait(false)
+                : await EncodeVideoAsync(inputPath, outputPath, options, video, plan, progress,
                 cancellationToken, rife, vulkan, hdrMapper).ConfigureAwait(false);
             if (cancellationToken.IsCancellationRequested)
                 throw new TranscodeCanceledException(outputPath, cancellationToken);
             return result;
         }
-        catch (Exception error) when (cancellationToken.IsCancellationRequested && error is not TranscodeCanceledException)
+        catch (Exception error) when (error is not TranscodeCanceledException)
         {
             // No finalized clip was reported. Remove only our own reservation.
             outputOwnership.Dispose();
@@ -440,6 +449,8 @@ public static partial class DlssVideoPipeline
         {
             try { File.Delete(rawPath); } catch { }
             try { File.Delete(passLog); } catch { }
+            try { File.Delete(passLog + ".mbtree"); } catch { }
+            try { File.Delete(passLog + ".mbtree.temp"); } catch { }
             try { File.Delete(passLog + "-0.log"); } catch { }
             try { File.Delete(passLog + "-0.log.mbtree"); } catch { }
             try { File.Delete(passLog + ".cutree"); } catch { }
@@ -837,7 +848,7 @@ public static partial class DlssVideoPipeline
         AudioCodec.Vorbis => "libvorbis", AudioCodec.Flac => "flac", AudioCodec.Ac3 => "ac3", _ => "aac"
     };
 
-    private static string BuildFilterChain(VideoTranscodeOptions o, VideoInfo source, string encoder,
+    private static string BuildFilterChain(VideoTranscodeOptions o, VideoInfo source,
         bool interpolate = false, bool mappedHdr = false)
     {
         var filters = new List<string>();
@@ -846,7 +857,7 @@ public static partial class DlssVideoPipeline
         if (o.CropEnabled)
             filters.Add($"crop=iw-{o.CropLeft + o.CropRight}:ih-{o.CropTop + o.CropBottom}:{o.CropLeft}:{o.CropTop}");
         if (o.Deinterlace != DeinterlaceMode.None)
-            filters.Add(o.Deinterlace == DeinterlaceMode.Bwdif ? interpolate ? "bwdif=mode=send_frame" : "bwdif" : "yadif");
+            filters.Add(o.Deinterlace == DeinterlaceMode.Bwdif ? "bwdif=mode=send_frame" : "yadif");
         if (o.Denoise != DenoiseMode.None)
             filters.Add(o.Denoise switch { DenoiseMode.Light => "hqdn3d=4:3:6:4.5", DenoiseMode.Medium => "hqdn3d=8:6:8:6", _ => "hqdn3d=12:8:12:8" });
         if (o.ScaleMode != ScaleMode.None)
@@ -860,7 +871,8 @@ public static partial class DlssVideoPipeline
                 _ => $"scale={w}:{h}:flags=lanczos",
             });
         }
-        if (!interpolate && o.FpsMode != FpsMode.SameAsSource && o.FpsValue > 0) filters.Add($"fps={o.FpsValue.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)}");
+        if (!interpolate && o.Container != VideoContainer.Gif && o.FpsMode != FpsMode.SameAsSource && o.FpsValue > 0)
+            filters.Add($"fps={o.FpsValue.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture)}");
         if (o.Container == VideoContainer.Gif)
         {
             if (!interpolate) filters.Add($"fps={Math.Clamp(o.GifFps, 1, 30)}");
@@ -869,8 +881,7 @@ public static partial class DlssVideoPipeline
             var stats = o.GifStatsMode is "single" ? "single" : "diff";
             filters.Add($"split[s0][s1];[s0]palettegen=max_colors={Math.Clamp(o.GifMaxColors, 32, 256)}:stats_mode={stats}[p];[s1][p]paletteuse=dither={dither}");
         }
-        if (!mappedHdr && o.Container != VideoContainer.Gif && o.PreserveHdr && (source.IsHdr || o.ForceHdr) && !encoder.EndsWith("_nvenc", StringComparison.Ordinal))
-            filters.Add("format=p010le");
+
         if (o.Container != VideoContainer.Gif && o.PreserveHdr && (source.IsHdr || o.ForceHdr))
         {
             // Rawvideo has no per-frame color tags. NVENC reads AVFrame tags,

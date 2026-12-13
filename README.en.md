@@ -70,7 +70,27 @@ RIFE stays disabled during the background Windows ML provider check. Other featu
 
 ### 🎬 Video Transcoding & Encoding
 
-- 🎞️ **Codecs & containers**: `hevc_nvenc` by default, plus `h264_nvenc` / `av1_nvenc`, software `libx264` / `libx265` / `libsvtav1` / `libvpx-vp9`, and AMD AMF / Intel QSV backends. Audio can be copied or re-encoded with bitrate and gain controls; two-pass encoding and software fallbacks are supported
+#### Non-RTX hardware and CPU-only encoding
+
+The workbench falls back to software when the default NVENC encoder is unavailable. You can also select a detected Intel QSV or AMD AMF encoder. Without a recognized RTX adapter or the NR host, the CLI and desktop `--autorun` default to software decoding, `libx265` and NR off. Use `--cpu 1` on any machine to skip GPU detection and disable GPU enhancements. Direct video transcoding needs only the six matching FFmpeg shared libraries. Set `DLSS5_RUNTIME_DIR` to their directory. Still image enhancement requires RTX and NR.
+
+```powershell
+# Keep all audio tracks, language tags, embedded subtitles and source frame timing
+dotnet run --project src/Dlss5Demo.Cli -c Release -- in.mkv --cpu 1 --encoder libx265 --quality 21 --audio-track all --subtitles 1 --output archive.mkv
+# Batch conversion to 24 fps within a 1080p bounding box
+dotnet run --project src/Dlss5Demo.Cli -c Release -- D:\Input --output-dir D:\Out --cpu 1 --encoder libx264 --bitrate 4500 --two-pass 1 --fit 1920x1080 --fps 24 --audio aac --audio-bitrate 192
+# Select the second audio track in the packaged desktop app
+.\Dlss5VideoEnc.exe --autorun in.mkv out.mp4 --cpu 1 --encoder libx264 --audio-track 2 --audio aac --gain -3
+```
+
+- With NR, super resolution, interpolation and driver HDR mapping off, decoded frames pass directly through the filters to the encoder. Source timing preserves variable frame intervals for AVC and HEVC in MP4, MKV and MOV. The pipeline retains sample aspect ratio and supported rotation tags, and pads odd dimensions to even sizes. HEVC, AV1 and VP9 support 10-bit HDR. Direct H.264, MPEG-4, GIF or `--hdr sdr` output maps HDR to BT.709 SDR. MP4/MOV finalization moves the index to the front.
+- `--container mp4|mkv|mov|avi|gif` follows the output extension by default, falling back to MP4. The CLI generates a collision-safe `name_dlss5` beside the input. Use `--preset p1|p3|p5|p7` from fastest to slowest and `--quality 0..51` for quality mode or `--bitrate` for target kbps. Direct two-pass `libx264` and `libx265` reread the input and store only temporary statistics. Use `--two-pass 1` in the CLI or the existing standalone `--two-pass` in the desktop app.
+- Audio and subtitle options include `--audio-track default|all|number` (one-based), `--audio copy|aac|mp3|opus|vorbis|flac|ac3|none`, `--audio-bitrate 32..512` (kbps), `--gain -30..30` (dB for re-encoding), and `--subtitles 1`. The default copies one preferred audio track and omits subtitles. Selected tracks share encoding settings and retain language, title and timing offsets. Subtitle copying works best with MKV. GIF omits audio and subtitles.
+- Missing requested tracks, incompatible stream copies and unavailable forced hardware encoders or NVDEC fail the item and remove unfinished files. The CLI continues the batch and returns 0 on success, 1 on failure or 130 on Ctrl+C. Finalized cancellation clips remain available separately.
+
+#### Encoding and enhancement
+
+- 🎞️ **Codecs & containers**: `hevc_nvenc` by default on supported RTX systems, plus `h264_nvenc` / `av1_nvenc`, software `libx264` / `libx265` / `libsvtav1` / `libvpx-vp9`, and AMD AMF / Intel QSV backends. Audio can be copied or re-encoded with bitrate and gain controls; two-pass encoding and software fallbacks are supported
 - 🧩 **NVDEC hardware decode**: Auto (NVDEC first), forced NVDEC, and CPU software decode, shared by the GUI, CLI and batch entry points. Auto is the default; the CLI uses `--decoder auto|nvdec|cpu` and `--decode-device 0` to pick a CUDA device. NVDEC is reported as confirmed only after the first CUDA hardware surface arrives; the host path is confirmed after a successful readback. On first-frame initialization failure, Auto restarts from the beginning in software; after frames have been delivered it stops instead of mixing the timing history of two backends
 - 🌈 **End-to-end HDR**: HDR sources decode through zscale to RGBA16F, NR and history accumulation keep floating-point pixels, VSR uses 10-bit RGB textures and outputs RGBA16F, and the result is converted back to 10-bit RGBA for the encoder. PQ / HLG / AV1 HDR are all verified
 - 🔒 **Output protection**: input / output paths are session-only and never persisted; changing the source regenerates the output name, and existing files or folders get `_1`, `_2` suffixes. Core atomically reserves a new filename before encoding and keeps ownership, so concurrent jobs targeting the same path cannot overwrite existing content
@@ -261,7 +281,9 @@ When `dotnet build` cannot find VS's DesktopBridge targets, the WAP project impo
 ### Debug Run & Regression
 
 ```powershell
-# 28 CPU regressions and automatic NR runtime detection
+# VFR, multiple tracks, subtitles, resampling and two-pass conversion (ffmpeg and ffprobe on PATH)
+dotnet run --project tests/Dlss5Demo.Tests -c Release -- --direct
+# 34 CPU regressions and automatic NR runtime detection
 dotnet run --project tests/Dlss5Demo.Tests -c Release
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --detect
 # Compare VSR Q1 and Q4 RGB output at 2× and 4× against repeated Q4

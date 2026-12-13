@@ -1,5 +1,14 @@
 namespace Dlss5Demo.Core;
 
+public static class VideoInputs
+{
+    public static IReadOnlySet<string> Extensions { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp4", ".mkv", ".mov", ".m4v", ".avi", ".ts", ".webm", ".m2ts", ".mts", ".mxf", ".mpg", ".mpeg",
+        ".vob", ".flv", ".wmv", ".asf", ".3gp", ".ogv", ".m2v",
+    };
+}
+
 public enum VideoContainer { Mp4, Mkv, Mov, Avi, Gif }
 public enum VideoCodec { H264, H265, Av1, Vp9, Mpeg4, Gif }
 public enum HardwareBackend { Software, Nvidia, Intel, Amd }
@@ -17,6 +26,9 @@ public sealed record VideoTranscodeOptions
     public VideoCodec VideoCodec { get; init; } = VideoCodec.H265;
     public HardwareBackend HardwareBackend { get; init; } = HardwareBackend.Nvidia;
     public AudioCodec AudioCodec { get; init; } = AudioCodec.Copy;
+    /// <summary>0 selects the default track, -1 selects all, positive values are one-based.</summary>
+    public int AudioTrack { get; init; }
+    public bool CopySubtitles { get; init; }
     public RateControlMode RateControl { get; init; } = RateControlMode.Quality;
     public int Quality { get; init; } = 19;
     public int VideoBitrateKbps { get; init; } = 8000;

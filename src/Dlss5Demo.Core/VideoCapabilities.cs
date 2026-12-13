@@ -81,7 +81,10 @@ public sealed record VideoCapabilities
             session.Write(new byte[session.FrameBytes], Stream.Null);
             return true;
         });
-        bool rife = (rtx || (devices.Count == 0 && decode)) && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100) &&
+        bool liteModel = File.Exists(Path.Combine(DemoPaths.RuntimeDir, "rife_v4.25_lite_v2.onnx"));
+        bool fullModel = File.Exists(Path.Combine(DemoPaths.RuntimeDir, "rife_v4.25_v2.onnx"));
+        bool rife = (liteModel || fullModel) && (rtx || (devices.Count == 0 && decode)) &&
+            OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100) &&
             (!verifyProviders || HasRifeProvider());
         bool vulkan = probeNvidia && Try("Vulkan 补帧", () =>
         {
@@ -110,8 +113,7 @@ public sealed record VideoCapabilities
             TenBitEncoders = tenBit.ToArray(),
             HasRtx = rtx, Nvdec = decode, OpticalFlow = flow, FineFlow = grid == 1,
             Vsr = vsr, DriverHdr = hdr, Vulkan = vulkan,
-            RifeLite = rife && File.Exists(Path.Combine(DemoPaths.RuntimeDir, "rife_v4.25_lite_v2.onnx")),
-            RifeFull = rife && File.Exists(Path.Combine(DemoPaths.RuntimeDir, "rife_v4.25_v2.onnx")),
+            RifeLite = rife && liteModel, RifeFull = rife && fullModel,
         };
     }
 
@@ -147,6 +149,12 @@ public sealed record VideoCapabilities
         AVBufferRef* device = null;
         try { return ffmpeg.av_hwdevice_ctx_create(&device, AVHWDeviceType.AV_HWDEVICE_TYPE_CUDA, "0", null, 0) >= 0; }
         finally { ffmpeg.av_buffer_unref(&device); }
+    }
+
+    internal static bool CanOpenNvenc()
+    {
+        NativeVideo.Initialize();
+        return Try("hevc_nvenc", () => CheckEncoder("hevc_nvenc", HardwareBackend.Nvidia, false));
     }
 
     private static unsafe bool CheckEncoder(string name, HardwareBackend backend, bool tenBit)

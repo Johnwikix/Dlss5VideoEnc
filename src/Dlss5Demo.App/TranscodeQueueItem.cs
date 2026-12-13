@@ -83,7 +83,7 @@ internal sealed class QueueItem : INotifyPropertyChanged
         Detail = IsImage
             ? $"{video.Codec} · {video.Width}×{video.Height} · 静态图\n单帧 NR → PNG"
             : $"{video.Codec} · {video.Width}×{video.Height} · {video.Fps:0.##} fps · {video.PixelFormat}\n" +
-              $"{video.FrameCount} 帧 / {video.DurationSeconds:0.0}s · 音频 {(video.HasAudio ? video.AudioCodec : "无")}";
+              $"{video.DurationSeconds:0.0}s · 音轨 {video.AudioTrackCount} {video.AudioCodec} · 字幕 {video.SubtitleCount}";
         Raise(nameof(Video), nameof(Detail));
     }
 

@@ -96,7 +96,15 @@ public partial class WorkbenchView
         try
         {
             bool gif = ContainerBox.SelectedIndex == (int)VideoContainer.Gif;
-            CodecBox.IsEnabled = !gif;
+            CodecBox.IsEnabled = AudioBox.IsEnabled = CopySubtitlesBox.IsEnabled = !gif;
+            var audio = (AudioCodec)AudioBox.SelectedIndex;
+            TrackModeBox.IsEnabled = !gif && audio != AudioCodec.None;
+            TrackNumberBox.IsEnabled = TrackModeBox.IsEnabled && TrackModeBox.SelectedIndex == 2;
+            AudioGainBox.IsEnabled = !gif && audio is not (AudioCodec.None or AudioCodec.Copy);
+            AudioBitrateBox.IsEnabled = AudioGainBox.IsEnabled && audio != AudioCodec.Flac;
+            QualitySlider.IsEnabled = !gif && RateControlBox.SelectedIndex == 0;
+            VideoBitrateBox.IsEnabled = !gif && RateControlBox.SelectedIndex == 1;
+            RateControlBox.IsEnabled = !gif;
             var codec = gif ? VideoCodec.Gif : (VideoCodec)CodecBox.SelectedIndex;
             bool hardware = false;
             foreach (var backend in Enum.GetValues<HardwareBackend>())

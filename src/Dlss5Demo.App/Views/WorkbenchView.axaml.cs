@@ -77,7 +77,7 @@ public partial class WorkbenchView : UserControl
                 FineMotionBox.IsEnabled = _capabilities?.FineFlow == true && MotionGuidanceBox.IsChecked == true;
         };
         InterpolationBackendBox.SelectionChanged += (_, _) => UpdateProcessingOrderHint();
-        foreach (var box in new[] { CodecBox, ContainerBox, HardwareBox, RateControlBox })
+        foreach (var box in new[] { CodecBox, ContainerBox, HardwareBox, RateControlBox, AudioBox, TrackModeBox })
             box.SelectionChanged += (_, _) => UpdateEncodingAvailability();
         HdrBox.SelectionChanged += (_, _) => UpdateProcessingOrderHint();
         SuperResolutionBox.SelectionChanged += (_, _) => UpdateProcessingOrderHint();
@@ -191,6 +191,8 @@ public partial class WorkbenchView : UserControl
         target.DecodeModeIndex = DecodeModeBox.SelectedIndex;
         target.EncoderPresetIndex = EncoderPresetBox.SelectedIndex;
         target.AudioIndex = AudioBox.SelectedIndex;
+        target.AudioTrack = SelectedAudioTrack;
+        target.CopySubtitles = CopySubtitlesBox.IsChecked == true;
         target.Quality = (int)QualitySlider.Value;
         target.HdrIndex = HdrBox.SelectedIndex;
         target.FpsIndex = FpsBox.SelectedIndex;
@@ -245,6 +247,9 @@ public partial class WorkbenchView : UserControl
         Select(DecodeModeBox, settings.DecodeModeIndex);
         Select(EncoderPresetBox, settings.EncoderPresetIndex);
         Select(AudioBox, settings.AudioIndex);
+        Select(TrackModeBox, settings.AudioTrack switch { -1 => 1, > 0 => 2, _ => 0 });
+        TrackNumberBox.Text = Math.Max(1, settings.AudioTrack).ToString(CultureInfo.InvariantCulture);
+        CopySubtitlesBox.IsChecked = settings.CopySubtitles;
         QualitySlider.Value = settings.Quality;
         Select(HdrBox, settings.HdrIndex);
         Select(FpsBox, settings.FpsIndex);
@@ -396,13 +401,10 @@ public partial class WorkbenchView : UserControl
         });
     }
 
-    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".mp4", ".mkv", ".mov", ".m4v", ".avi", ".ts", ".webm",
-    };
+    private static IReadOnlySet<string> VideoExtensions => VideoInputs.Extensions;
 
     /// <summary>接受的输入：视频 + 静态图（单帧 NR，输出 PNG/JPEG）。</summary>
-    private static readonly HashSet<string> InputExtensions = [.. VideoExtensions, .. StillImage.Extensions];
+    private static readonly HashSet<string> InputExtensions = new(VideoExtensions.Concat(StillImage.Extensions), StringComparer.OrdinalIgnoreCase);
 
     private List<string> GetDroppedVideoPaths(DragEventArgs e)
     {
@@ -690,6 +692,11 @@ public partial class WorkbenchView : UserControl
         };
     }
 
+    private int SelectedAudioTrack => TrackModeBox.SelectedIndex switch
+    {
+        1 => -1, 2 => Int(TrackNumberBox.Text), _ => 0,
+    };
+
     private VideoTranscodeOptions CollectVideoOptions()
     {
         var container = (VideoContainer)Math.Clamp(ContainerBox.SelectedIndex, 0, 4);
@@ -705,6 +712,7 @@ public partial class WorkbenchView : UserControl
         return new VideoTranscodeOptions
         {
             Container = container, VideoCodec = codec, HardwareBackend = hardware, AudioCodec = audio,
+            AudioTrack = SelectedAudioTrack, CopySubtitles = CopySubtitlesBox.IsEnabled && CopySubtitlesBox.IsChecked == true,
             RateControl = RateControlBox.SelectedIndex == 1 ? RateControlMode.Bitrate : RateControlMode.Quality,
             Quality = (int)QualitySlider.Value, VideoBitrateKbps = Int(VideoBitrateBox.Text),
             AudioBitrateKbps = Math.Clamp(Int(AudioBitrateBox.Text), 32, 512), AudioGainDb = Double(AudioGainBox.Text),
@@ -787,6 +795,12 @@ public partial class WorkbenchView : UserControl
         if (!NrEnabled && _queue.All(item => item.State != QueueItemState.Waiting || item.IsImage))
         {
             StatusText.Text = "图片增强需要可用且已启用的 DLSS NR。";
+            return;
+        }
+        if (TrackNumberBox.IsEnabled && SelectedAudioTrack == 0)
+        {
+            StatusText.Text = "请输入从 1 开始的音轨序号。";
+            TrackNumberBox.Focus();
             return;
         }
         var videoOptions = CollectVideoOptions();

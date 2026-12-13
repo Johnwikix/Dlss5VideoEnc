@@ -7,7 +7,7 @@ if (RtxVideoWorker.TryServe(args)) return;
 var detectOnly = Array.IndexOf(args, "--detect");
 if (detectOnly >= 0)
 {
-    foreach (var adapter in DlssNrHost.EnumerateAdapters(DemoPaths.HostDllPath))
+    foreach (var adapter in File.Exists(DemoPaths.HostDllPath) ? DlssNrHost.EnumerateAdapters(DemoPaths.HostDllPath) : Array.Empty<GpuAdapter>())
         Console.WriteLine($"Adapter: {adapter.Description} device=0x{adapter.DeviceId:X4} vram={adapter.DedicatedVideoMemory / (1024 * 1024)}MiB");
     Console.WriteLine($"Detected RTX series: {NrGpuAutoSelect.DetectSeries()?.ToString() ?? "unknown"}");
     Console.WriteLine($"Auto runtime: {DemoPaths.RuntimeDllPath}");
@@ -26,6 +26,7 @@ var tests = new (string Name, Action Run)[]
     ("NR model presets parse aliases and reject invalid choices", NrPresetTests.Options),
     ("NR defaults migrate once to A and preserve later Auto/B selections", NrPresetTests.SettingsDefaults),
     ("NR pass arguments, settings and weight discovery", NrPassTests.Options),
+    ("Software command options and old workbench audio settings", DirectTranscodeTests.Options),
     ("GPU vendor, per-codec support and CPU fallback", VideoCapabilityTests.Availability),
     ("GPU series detection maps consumer device IDs and RTX folder tokens", NrGpuAutoSelectTests.SeriesMapping),
     ("Auto NR selection picks the lowest version supporting the GPU series", NrGpuAutoSelectTests.AutoSelection),
@@ -59,6 +60,7 @@ foreach (var test in tests)
     Console.WriteLine($"PASS {test.Name}");
 }
 Console.WriteLine($"{tests.Length} regression checks passed.");
+if (args.Contains("--direct")) await DirectTranscodeTests.RunAsync();
 if (args.Contains("--cancel-output")) await DecoderFrameCountTests.CancelOutputAsync();
 if (args.Contains("--vsr-effect")) VsrEffectTests.Run();
 var decodeCounts = Array.IndexOf(args, "--decode-counts");

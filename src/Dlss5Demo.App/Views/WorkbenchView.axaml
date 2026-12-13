@@ -336,7 +336,7 @@
                                     <TextBlock Classes="FieldLabel" Text="码率模式" />
                                     <ComboBox x:Name="RateControlBox" SelectedIndex="0">
                                         <ComboBoxItem Content="质量优先" />
-                                        <ComboBoxItem Content="固定码率" />
+                                        <ComboBoxItem Content="目标码率" />
                                     </ComboBox>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1">
@@ -355,7 +355,23 @@
                                 <CheckBox x:Name="TwoPassBox" Content="软件编码启用两遍" />
                             </StackPanel>
                             <Separator Margin="0,2" />
-                            <TextBlock Text="音频" FontWeight="SemiBold" FontSize="13" />
+                            <TextBlock Text="音频与字幕" FontWeight="SemiBold" FontSize="13" />
+                            <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
+                                <StackPanel>
+                                    <TextBlock Classes="FieldLabel" Text="源音轨" />
+                                    <ComboBox x:Name="TrackModeBox" SelectedIndex="0" AutomationProperties.Name="源音轨">
+                                        <ComboBoxItem Content="默认音轨" />
+                                        <ComboBoxItem Content="全部音轨" />
+                                        <ComboBoxItem Content="指定序号" />
+                                    </ComboBox>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1">
+                                    <TextBlock Classes="FieldLabel" Text="序号（从 1 起）" />
+                                    <TextBox x:Name="TrackNumberBox" Text="1" AutomationProperties.Name="音轨序号" />
+                                </StackPanel>
+                            </Grid>
+                            <CheckBox x:Name="CopySubtitlesBox" Content="复制全部内嵌字幕" />
+                            <TextBlock Classes="Caption" TextWrapping="Wrap" Text="保留多语言音轨和字幕建议使用 MKV。指定的音轨不存在或容器不兼容时，该项会报错。" />
                             <StackPanel Classes="FormRow">
                                 <TextBlock Classes="FieldLabel" Text="音频编码" />
                                 <ComboBox x:Name="AudioBox" SelectedIndex="0">

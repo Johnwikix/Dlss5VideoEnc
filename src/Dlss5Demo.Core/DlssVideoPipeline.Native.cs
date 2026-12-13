@@ -107,14 +107,14 @@ public static unsafe partial class DlssVideoPipeline
             ? "nv12" : "yuv420p";
 
     private static AVFilterContext* CreateBufferSource(AVFilterGraph* graph, int width, int height,
-        AVPixelFormat format, AVRational timeBase, AVRational frameRate)
+        AVPixelFormat format, AVRational timeBase, AVRational frameRate, AVRational sar = default)
     {
         var filter = ffmpeg.avfilter_get_by_name("buffer");
         if (filter == null) throw new InvalidOperationException("avfilter 缺少 buffer 源。");
         var context = ffmpeg.avfilter_graph_alloc_filter(graph, filter, "in");
         if (context == null) throw new OutOfMemoryException();
         var args = $"video_size={Math.Max(width, 1)}x{Math.Max(height, 1)}:pix_fmt={(int)format}" +
-                   $":time_base={timeBase.num}/{timeBase.den}:pixel_aspect=1/1" +
+                   $":time_base={timeBase.num}/{timeBase.den}:pixel_aspect={Math.Max(1, sar.num)}/{Math.Max(1, sar.den)}" +
                    $":frame_rate={frameRate.num}/{frameRate.den}";
         if (ffmpeg.avfilter_init_str(context, args) < 0)
             throw new InvalidOperationException($"buffer 源初始化失败：{args}");
@@ -199,17 +199,40 @@ public static unsafe partial class DlssVideoPipeline
         }
         else if (name.EndsWith("_qsv", StringComparison.Ordinal) || name.EndsWith("_amf", StringComparison.Ordinal))
         {
-            TrySetOpt(encoder->priv_data, "global_quality", quality.ToString());
+            if (profile.RateControl == RateControlMode.Quality)
+            {
+                encoder->bit_rate = 0;
+                if (name.EndsWith("_qsv", StringComparison.Ordinal)) encoder->global_quality = Math.Max(1, quality);
+                else
+                {
+                    TrySetOpt(encoder->priv_data, "rc", "cqp");
+                    TrySetOpt(encoder->priv_data, "qp_i", quality.ToString());
+                    TrySetOpt(encoder->priv_data, "qp_p", quality.ToString());
+                }
+            }
             if (profile.RateControl == RateControlMode.Bitrate)
                 encoder->bit_rate = Math.Max(100, profile.VideoBitrateKbps) * 1000L;
         }
         else if (name != "gif")
         {
-            TrySetOpt(encoder->priv_data, "preset", SoftwarePreset(profile.EncoderPreset));
+            if (name == "libsvtav1")
+                TrySetOpt(encoder->priv_data, "preset", profile.EncoderPreset switch { "p1" => "12", "p3" => "9", "p7" => "4", _ => "7" });
+            else if (name == "libvpx-vp9")
+                TrySetOpt(encoder->priv_data, "cpu-used", profile.EncoderPreset switch { "p1" => "5", "p3" => "4", "p7" => "1", _ => "2" });
+            else if (name is "libx264" or "libx265")
+                TrySetOpt(encoder->priv_data, "preset", SoftwarePreset(profile.EncoderPreset));
             if (profile.RateControl == RateControlMode.Bitrate)
                 encoder->bit_rate = Math.Max(100, profile.VideoBitrateKbps) * 1000L;
+            else if (name == "mpeg4")
+            {
+                encoder->flags |= ffmpeg.AV_CODEC_FLAG_QSCALE;
+                encoder->global_quality = ffmpeg.FF_QP2LAMBDA * (2 + quality * 29 / 51);
+            }
             else
+            {
+                encoder->bit_rate = 0;
                 TrySetOpt(encoder->priv_data, "crf", quality.ToString());
+            }
         }
 
         if (profile.PreserveHdr && (video.IsHdr || profile.ForceHdr))
@@ -221,17 +244,11 @@ public static unsafe partial class DlssVideoPipeline
                 encoder->color_range = ColorRangeFromName(outputVideo.ColorRange);
         }
 
-        if (pass == 1)
+        if (pass is 1 or 2)
         {
-            encoder->flags |= ffmpeg.AV_CODEC_FLAG_PASS1;
-            if (passLog != null && !TrySetOpt(encoder->priv_data, "stats", passLog))
-                TrySetOpt(encoder->priv_data, "stats", passLog + "-0.log");
-        }
-            else if (pass == 2)
-        {
-            encoder->flags |= ffmpeg.AV_CODEC_FLAG_PASS2;
-            if (passLog != null && !TrySetOpt(encoder->priv_data, "stats", passLog))
-                TrySetOpt(encoder->priv_data, "stats", passLog + "-0.log");
+            encoder->flags |= pass == 1 ? ffmpeg.AV_CODEC_FLAG_PASS1 : ffmpeg.AV_CODEC_FLAG_PASS2;
+            if (passLog == null || !TrySetOpt(encoder->priv_data, name == "libx265" ? "x265-stats" : "stats", passLog))
+                throw new NotSupportedException($"无法设置 {name} 两遍编码统计文件。");
         }
     }
 
@@ -243,6 +260,8 @@ public static unsafe partial class DlssVideoPipeline
             : ffmpeg.avformat_alloc_output_context2(&format, null, null, outputPath);
         if (result < 0 || format == null)
             NativeVideo.Check(result, pass == 1 ? "null 封装" : $"输出封装（{outputPath}）");
+        if (pass != 1 && profile.Container is VideoContainer.Mp4 or VideoContainer.Mov)
+            TrySetOpt(format->priv_data, "movflags", "+faststart");
         if (profile.Container == VideoContainer.Gif)
             TrySetOpt(format->priv_data, "loop", Math.Max(0, profile.GifLoop)
                 .ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -262,6 +281,22 @@ public static unsafe partial class DlssVideoPipeline
         ffmpeg.av_dict_set(&stream->metadata, "master-display",
             "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)", 0);
         ffmpeg.av_dict_set(&stream->metadata, "max-cll", "1000,400", 0);
+    }
+
+    private static void CopyDisplayMetadata(AVCodecParameters* input, AVCodecParameters* output, bool hdr)
+    {
+        for (int i = 0; i < input->nb_coded_side_data; i++)
+        {
+            var data = input->coded_side_data + i;
+            if (data->type != AVPacketSideDataType.AV_PKT_DATA_DISPLAYMATRIX &&
+                !(hdr && data->type is AVPacketSideDataType.AV_PKT_DATA_MASTERING_DISPLAY_METADATA
+                    or AVPacketSideDataType.AV_PKT_DATA_CONTENT_LIGHT_LEVEL)) continue;
+            if (ffmpeg.av_packet_side_data_get(output->coded_side_data, output->nb_coded_side_data, data->type) != null) continue;
+            var copy = ffmpeg.av_packet_side_data_new(&output->coded_side_data, &output->nb_coded_side_data,
+                data->type, data->size, 0);
+            if (copy == null) throw new OutOfMemoryException();
+            Buffer.MemoryCopy(data->data, copy->data, data->size, data->size);
+        }
     }
 
     private static long Micros(long timestamp, AVRational timeBase)
@@ -299,7 +334,13 @@ public static unsafe partial class DlssVideoPipeline
         internal RawVideoEncoder(string input, string output, TranscodeOptions options, VideoInfo video,
             int rawWidth, int rawHeight, bool hdr, CancellationToken token,
             string? rawInputPath = null, int pass = 0, string? passLog = null)
+            : this(input, output, options, video, rawWidth, rawHeight, hdr, token, null, null, 0, pass, passLog, rawInputPath) { }
+
+        internal RawVideoEncoder(string input, string output, TranscodeOptions options, VideoInfo video,
+            int rawWidth, int rawHeight, bool hdr, CancellationToken token, AVFrame* native,
+            AVStream* sourceStream, long originUs, int pass, string? passLog, string? rawInputPath = null)
         {
+            var sourceTimeBase = sourceStream == null ? default : sourceStream->time_base;
             _input = input;
             _options = options;
             _video = video;
@@ -307,7 +348,8 @@ public static unsafe partial class DlssVideoPipeline
             _mappedHdr = NeedsDriverHdr(options, video);
             _outputVideo = _mappedHdr ? DriverHdrOutputVideo(video) : video;
             var rawFormatName = _mappedHdr ? "x2bgr10le" : hdr ? "rgba64le" : "rgba";
-            _rawFormat = ffmpeg.av_get_pix_fmt(rawFormatName);
+            _rawFormat = native == null ? ffmpeg.av_get_pix_fmt(rawFormatName) : (AVPixelFormat)native->format;
+            _preview = native != null && options.EnablePreviewFrames && pass != 1 ? options.PreviewSink : null;
             var bpp = rawFormatName == "rgba64le" ? 8 : 4;
             _frameBytes = checked((long)rawWidth * rawHeight * bpp);
             _rawInputPath = rawInputPath;
@@ -318,16 +360,25 @@ public static unsafe partial class DlssVideoPipeline
                     ? ParseRate(VulkanFrameInterpolation.OutputRate(video, options.InterpolationMultiplier))
                     : ParseRate(video.FrameRate);
                 var name = EncoderName(options);
-                var filters = BuildFilterChain(options.Video, _outputVideo, name, options.EnableInterpolation, _mappedHdr);
+                var filters = BuildFilterChain(options.Video, _outputVideo, options.EnableInterpolation, _mappedHdr);
                 if (options.Video.Container != VideoContainer.Gif)
                     filters = string.IsNullOrEmpty(filters)
                         ? "format=" + TargetPixelFormat(options, video, hdr, _mappedHdr)
                         : filters + ",format=" + TargetPixelFormat(options, video, hdr, _mappedHdr);
                 if (string.IsNullOrEmpty(filters)) filters = "null";
 
+                if (native != null)
+                {
+                    if (options.Video.Container != VideoContainer.Gif && ((rawWidth | rawHeight) % 2 != 0 || options.Video.CropEnabled))
+                        filters += ",pad=ceil(iw/2)*2:ceil(ih/2)*2";
+                    if (video.IsHdr && !hdr)
+                        filters = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=2,zscale=t=bt709:m=bt709:r=tv," + filters;
+                }
                 _graph = ffmpeg.avfilter_graph_alloc();
+                if (_graph == null) throw new OutOfMemoryException();
                 _src = CreateBufferSource(_graph, rawWidth, rawHeight, _rawFormat,
-                    new() { num = sourceRate.den, den = sourceRate.num }, sourceRate);
+                    native != null ? sourceTimeBase : new() { num = sourceRate.den, den = sourceRate.num }, sourceRate,
+                    native == null ? default : native->sample_aspect_ratio);
                 _sink = CreateBufferSink(_graph);
                 BindGraph(_graph, _src, _sink, filters);
 
@@ -339,22 +390,45 @@ public static unsafe partial class DlssVideoPipeline
                 if (_codec == null) throw new OutOfMemoryException();
                 ConfigureVideoEncoder(_codec, codec, options, video, _outputVideo, _sink->inputs[0],
                     _format, frameRate, hdr, _mappedHdr, pass, passLog);
+                if (native != null)
+                {
+                    if (options.Video.FpsMode == FpsMode.SameAsSource && name != "gif" && name != "mpeg4"
+                        && options.Video.Container != VideoContainer.Avi)
+                        _codec->time_base = sourceTimeBase;
+                    _codec->flags |= ffmpeg.AV_CODEC_FLAG_FRAME_DURATION;
+                    if (video.IsHdr && !hdr)
+                    {
+                        _codec->color_primaries = AVColorPrimaries.AVCOL_PRI_BT709;
+                        _codec->color_trc = AVColorTransferCharacteristic.AVCOL_TRC_BT709;
+                        _codec->colorspace = AVColorSpace.AVCOL_SPC_BT709;
+                        _codec->color_range = AVColorRange.AVCOL_RANGE_MPEG;
+                    }
+                    else if (!video.IsHdr)
+                    {
+                        _codec->color_primaries = native->color_primaries;
+                        _codec->color_trc = native->color_trc;
+                        _codec->colorspace = native->colorspace;
+                        _codec->color_range = native->color_range;
+                    }
+                }
                 NativeVideo.Check(ffmpeg.avcodec_open2(_codec, codec, null), $"编码器打开（{name}）");
 
                 _stream = ffmpeg.avformat_new_stream(_format, null);
                 if (_stream == null) throw new OutOfMemoryException();
                 _stream->time_base = _codec->time_base;
                 NativeVideo.Check(ffmpeg.avcodec_parameters_from_context(_stream->codecpar, _codec), "视频流参数");
-                AttachHdrMetadata(_stream, options, video, _mappedHdr);
+                if (sourceStream == null) AttachHdrMetadata(_stream, options, video, _mappedHdr);
+                else CopyDisplayMetadata(sourceStream->codecpar, _stream->codecpar, video.IsHdr && hdr);
                 _stream->avg_frame_rate = frameRate;
 
-                _audio = AudioTrack.TryAttach(input, _format, options, video, pass);
+                _audio = AudioTrack.TryAttach(input, _format, options, video, pass, native != null ? originUs : null);
                 OpenOutput(_format, output, openFile: pass != 1);
 
                 _raw = ffmpeg.av_frame_alloc();
                 _filtered = ffmpeg.av_frame_alloc();
                 _packet = ffmpeg.av_packet_alloc();
                 if (_raw == null || _filtered == null || _packet == null) throw new OutOfMemoryException();
+                if (native != null) return;
                 _raw->format = (int)_rawFormat;
                 _raw->width = rawWidth;
                 _raw->height = rawHeight;
@@ -383,6 +457,46 @@ public static unsafe partial class DlssVideoPipeline
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
+
+        private readonly ITranscodePreviewSink? _preview;
+        private readonly PreviewScaler _before = new(), _after = new();
+        private long _previewAt;
+        private long _inputEnd;
+        private AVFrame* _lastFiltered;
+        private long _published;
+
+        internal void WriteNative(AVFrame* frame)
+        {
+            _token.ThrowIfCancellationRequested();
+            if (frame->format != (int)_rawFormat || frame->width != _video.Width || frame->height != _video.Height)
+                throw new InvalidDataException("视频中途改变分辨率或像素格式，请分段处理。");
+            _frames++;
+            _inputEnd = frame->pts + frame->duration;
+            frame->pict_type = AVPictureType.AV_PICTURE_TYPE_NONE;
+            if (_preview != null)
+                NativeVideo.Check(ffmpeg.av_frame_replace(_raw, frame), "保留预览源帧");
+            NativeVideo.Check(ffmpeg.av_buffersrc_add_frame_flags(_src, frame,
+                (int)AvBuffersrcFlag.AV_BUFFERSRC_FLAG_KEEP_REF), "原生帧滤镜提交");
+            DrainGraph();
+        }
+
+        private void PublishNativePreview(bool final = false)
+        {
+            if (_preview == null) return;
+            if (!final)
+            {
+                if (_lastFiltered == null) _lastFiltered = ffmpeg.av_frame_alloc();
+                if (_lastFiltered == null) throw new OutOfMemoryException();
+                NativeVideo.Check(ffmpeg.av_frame_replace(_lastFiltered, _filtered), "保留预览输出帧");
+                if (Environment.TickCount64 < _previewAt) return;
+            }
+            if (_lastFiltered == null || _published == _frames) return;
+            _published = _frames;
+            _previewAt = Environment.TickCount64 + 1000 / Math.Clamp(_options.PreviewFramesPerSecond, 1, 60);
+            var source = _before.Convert(_raw, _preview, out int w, out int h);
+            var target = _after.Convert(_lastFiltered, _preview, out int tw, out int th);
+            _preview.Publish(source, w, h, target, tw, th, _frames, _options.MaxFrames ?? _video.FrameCount, _video.Fps);
+        }
 
         public override void Write(ReadOnlySpan<byte> buffer)
         {
@@ -420,6 +534,7 @@ public static unsafe partial class DlssVideoPipeline
             {
                 try
                 {
+                    PublishNativePreview();
                     var sinkTimeBase = _sink->inputs[0]->time_base;
                     _filtered->pts = ffmpeg.av_rescale_q(_filtered->pts, sinkTimeBase, _codec->time_base);
                     if (_filtered->duration > 0)
@@ -447,7 +562,8 @@ public static unsafe partial class DlssVideoPipeline
 
         private void WriteVideoPacket(AVPacket* packet)
         {
-            // NVENC can omit duration. The codec time base is one output frame per tick.
+            if (packet->duration <= 0)
+                packet->duration = Math.Max(1, ffmpeg.av_rescale_q(1, new() { num = _codec->framerate.den, den = _codec->framerate.num }, _codec->time_base));
             var end = Micros(packet->pts != ffmpeg.AV_NOPTS_VALUE ? packet->pts + Math.Max(1, packet->duration) : 0, _codec->time_base);
             if (end > _lastVideoUs) _lastVideoUs = end;
             ffmpeg.av_packet_rescale_ts(packet, _codec->time_base, _stream->time_base);
@@ -469,17 +585,15 @@ public static unsafe partial class DlssVideoPipeline
         {
             if (_completed) return;
             _completed = true;
-            NativeVideo.Check(ffmpeg.av_buffersrc_add_frame(_src, null), "滤镜 EOF");
+            NativeVideo.Check(ffmpeg.av_buffersrc_close(_src, _inputEnd > 0 ? _inputEnd : _frames, 0), "滤镜 EOF");
             DrainGraph();
             NativeVideo.Check(ffmpeg.avcodec_send_frame(_codec, null), "编码器 EOF");
             DrainPackets();
-            // 音轨按已编码视频时长截断（-shortest / -t 的等价物）。
-            var frameRate = ffmpeg.av_q2d(_codec->framerate);
-            var videoEndUs = frameRate > 0 ? (long)(_frames / frameRate * 1_000_000) : _lastVideoUs;
-            // A frame-rate filter may have emitted fewer frames than it received.
-            if (_token.IsCancellationRequested && _lastVideoUs > 0) videoEndUs = _lastVideoUs;
-            _audio?.Finish(videoEndUs);
+            PublishNativePreview(final: true);
+            if (!_hasVideoPacket) throw new InvalidDataException("滤镜或编码器未输出任何画面。");
+            _audio?.Finish(_lastVideoUs);
             NativeVideo.Check(ffmpeg.av_write_trailer(_format), "写文件尾");
+            if (_format->pb != null) NativeVideo.Check(ffmpeg.avio_closep(&_format->pb), "关闭输出文件");
         }
 
         internal void RunFromRawFile()
@@ -503,6 +617,10 @@ public static unsafe partial class DlssVideoPipeline
             var raw = _raw; var filtered = _filtered; var packet = _packet;
             _graph = null; _format = null; _codec = null;
             _raw = null; _filtered = null; _packet = null;
+            var last = _lastFiltered;
+            ffmpeg.av_frame_free(&last);
+            _before.Dispose();
+            _after.Dispose();
             _audio?.Dispose();
             ffmpeg.av_packet_free(&packet);
             ffmpeg.av_frame_free(&raw);
@@ -595,278 +713,4 @@ public static unsafe partial class DlssVideoPipeline
         }
     }
 
-    /// <summary>源文件音轨：直拷或重编码（含增益），按视频进度惰性交错写入。</summary>
-    private sealed unsafe class AudioTrack : IDisposable
-    {
-        private readonly AVFormatContext* _input;
-        private readonly int _streamIndex;
-        private readonly AVStream* _in;
-        private readonly AVStream* _out;
-        private readonly AVFormatContext* _format;
-        private readonly bool _copy;
-        private readonly double _gain;
-        private readonly int _bitrateKbps;
-        private readonly AVCodecContext* _decoder;
-        private readonly AVCodecContext* _encoder;
-        private readonly SwrContext* _resampler;
-        private readonly AVFrame* _decoded, _converted;
-        private readonly AVPacket* _packet, _pending;
-        private long _samples, _boundUs = long.MaxValue;
-        private bool _eof, _disposed;
-
-        private AudioTrack(AVFormatContext* input, int streamIndex, AVFormatContext* output,
-            bool copy, double gain, int bitrateKbps, AVCodecContext* decoder, AVCodecContext* encoder,
-            SwrContext* resampler)
-        {
-            _input = input;
-            _streamIndex = streamIndex;
-            _in = input->streams[streamIndex];
-            _format = output;
-            _copy = copy;
-            _gain = gain;
-            _bitrateKbps = bitrateKbps;
-            _decoder = decoder;
-            _encoder = encoder;
-            _resampler = resampler;
-            _out = ffmpeg.avformat_new_stream(output, null);
-            if (_out == null) throw new OutOfMemoryException();
-            if (copy)
-            {
-                NativeVideo.Check(ffmpeg.avcodec_parameters_copy(_out->codecpar, _in->codecpar), "音轨参数复制");
-                _out->codecpar->codec_tag = 0;
-                _out->time_base = _in->time_base;
-            }
-            else
-            {
-                _out->time_base = _encoder->time_base;
-                NativeVideo.Check(ffmpeg.avcodec_parameters_from_context(_out->codecpar, _encoder), "音频流参数");
-            }
-            _decoded = ffmpeg.av_frame_alloc();
-            _converted = ffmpeg.av_frame_alloc();
-            _packet = ffmpeg.av_packet_alloc();
-            _pending = ffmpeg.av_packet_alloc();
-            if (_decoded == null || _converted == null || _packet == null || _pending == null)
-                throw new OutOfMemoryException();
-        }
-
-        internal static AudioTrack? TryAttach(string sourcePath, AVFormatContext* output,
-            TranscodeOptions options, VideoInfo video, int pass)
-        {
-            var profile = options.Video;
-            if (!options.CopyAudio || !video.HasAudio || profile.AudioCodec is AudioCodec.None
-                || profile.Container == VideoContainer.Gif || pass == 1)
-                return null;
-            var copy = profile.AudioCodec == AudioCodec.Copy;
-            AVFormatContext* input = null;
-            AVCodecContext* decoder = null, encoder = null;
-            SwrContext* resampler = null;
-            try
-            {
-                NativeVideo.Check(ffmpeg.avformat_open_input(&input, sourcePath, null, null), "打开音频源");
-                NativeVideo.Check(ffmpeg.avformat_find_stream_info(input, null), "音频源流信息");
-                var index = ffmpeg.av_find_best_stream(input, AVMediaType.AVMEDIA_TYPE_AUDIO, -1, -1, null, 0);
-                if (index < 0) { ffmpeg.avformat_close_input(&input); return null; }
-                var stream = input->streams[index];
-                var gain = Math.Abs(profile.AudioGainDb) > 0.01 ? Math.Pow(10, profile.AudioGainDb / 20) : 1;
-                if (copy)
-                    return new AudioTrack(input, index, output, true, 1,
-                        profile.AudioBitrateKbps, null, null, null);
-                var decoderCodec = ffmpeg.avcodec_find_decoder(stream->codecpar->codec_id);
-                if (decoderCodec == null) { ffmpeg.avformat_close_input(&input); return null; }
-                decoder = ffmpeg.avcodec_alloc_context3(decoderCodec);
-                if (decoder == null) throw new OutOfMemoryException();
-                NativeVideo.Check(ffmpeg.avcodec_parameters_to_context(decoder, stream->codecpar), "音频解码参数");
-                decoder->pkt_timebase = stream->time_base;
-                NativeVideo.Check(ffmpeg.avcodec_open2(decoder, decoderCodec, null), "音频解码器");
-
-                var name = AudioEncoder(profile.AudioCodec);
-                var encoderCodec = ffmpeg.avcodec_find_encoder_by_name(name);
-                if (encoderCodec == null) throw new NotSupportedException($"音频编码器不存在：{name}");
-                encoder = ffmpeg.avcodec_alloc_context3(encoderCodec);
-                if (encoder == null) throw new OutOfMemoryException();
-                encoder->sample_rate = decoder->sample_rate > 0 ? decoder->sample_rate : 48000;
-                if (name == "libopus" && encoder->sample_rate is not (48000 or 24000 or 16000 or 12000 or 8000))
-                    encoder->sample_rate = 48000;
-                encoder->sample_fmt = name switch
-                {
-                    "flac" => AVSampleFormat.AV_SAMPLE_FMT_S32,
-                    _ => AVSampleFormat.AV_SAMPLE_FMT_FLTP,
-                };
-                ffmpeg.av_channel_layout_copy(&encoder->ch_layout, &decoder->ch_layout);
-                encoder->bit_rate = Math.Clamp(profile.AudioBitrateKbps, 32, 512) * 1000L;
-                if ((output->oformat->flags & ffmpeg.AVFMT_GLOBALHEADER) != 0)
-                    encoder->flags |= ffmpeg.AV_CODEC_FLAG_GLOBAL_HEADER;
-                NativeVideo.Check(ffmpeg.avcodec_open2(encoder, encoderCodec, null), $"音频编码器（{name}）");
-
-                NativeVideo.Check(ffmpeg.swr_alloc_set_opts2(&resampler,
-                    &encoder->ch_layout, encoder->sample_fmt, encoder->sample_rate,
-                    &decoder->ch_layout, decoder->sample_fmt, decoder->sample_rate, 0, null), "音频重采样器");
-                NativeVideo.Check(ffmpeg.swr_init(resampler), "音频重采样初始化");
-                return new AudioTrack(input, index, output, false, gain,
-                    profile.AudioBitrateKbps, decoder, encoder, resampler);
-            }
-            catch
-            {
-                ffmpeg.swr_free(&resampler);
-                var enc = encoder; ffmpeg.avcodec_free_context(&enc);
-                var dec = decoder; ffmpeg.avcodec_free_context(&dec);
-                ffmpeg.avformat_close_input(&input);
-                throw;
-            }
-        }
-
-        private long PendingMicros()
-        {
-            if (_pending->data != null || _pending->size != 0)
-            {
-                var stamp = _pending->pts != ffmpeg.AV_NOPTS_VALUE ? _pending->pts : _pending->dts;
-                return Micros(stamp, _in->time_base);
-            }
-            return long.MaxValue;
-        }
-
-        private bool ReadNextPacket()
-        {
-            while (true)
-            {
-                var result = ffmpeg.av_read_frame(_input, _pending);
-                if (result == ffmpeg.AVERROR_EOF) return false;
-                NativeVideo.Check(result, "读音频包");
-                if (_pending->stream_index == _streamIndex) return true;
-                ffmpeg.av_packet_unref(_pending);
-            }
-        }
-
-        /// <summary>把时间戳不超过 targetUs 的音轨数据写入输出（与视频包交错）。</summary>
-        internal void PumpTo(long targetUs)
-        {
-            if (_disposed) return;
-            while (!_eof && PendingMicros() <= targetUs) Step();
-        }
-
-        internal void Finish(long boundUs)
-        {
-            if (_disposed) return;
-            _boundUs = boundUs >= 0 ? boundUs : long.MaxValue;
-            while (!_eof) Step();
-            if (!_copy)
-            {
-                // 冲刷解码器 → 重采样器 → 编码器。
-                FlushDecoder();
-                while (true)
-                {
-                    ffmpeg.av_frame_unref(_converted);
-                    _converted->format = (int)_encoder->sample_fmt;
-                    ffmpeg.av_channel_layout_copy(&_converted->ch_layout, &_encoder->ch_layout);
-                    _converted->sample_rate = _encoder->sample_rate;
-                    if (ffmpeg.swr_convert_frame(_resampler, _converted, null) < 0) break;
-                    if (_converted->nb_samples == 0) break;
-                    EncodeFrame(_converted);
-                }
-                ffmpeg.avcodec_send_frame(_encoder, null);
-                DrainEncoder();
-            }
-        }
-
-        private void Step()
-        {
-            if (_pending->data == null && _pending->size == 0 && !ReadNextPacket()) { FlushDecoder(); return; }
-            var stamp = _pending->pts != ffmpeg.AV_NOPTS_VALUE ? _pending->pts : _pending->dts;
-            var micros = Micros(stamp, _in->time_base);
-            if (micros > _boundUs) { _eof = true; ffmpeg.av_packet_unref(_pending); return; }
-            if (_copy)
-            {
-                var packet = _pending;
-                ffmpeg.av_packet_rescale_ts(packet, _in->time_base, _out->time_base);
-                packet->stream_index = _out->index;
-                NativeVideo.Check(ffmpeg.av_interleaved_write_frame(_format, packet), "写音频包");
-                ffmpeg.av_packet_unref(packet);
-            }
-            else
-            {
-                NativeVideo.Check(ffmpeg.avcodec_send_packet(_decoder, _pending), "音频解码提交");
-                ffmpeg.av_packet_unref(_pending);
-                DecodeAll();
-            }
-        }
-
-        private void DecodeAll()
-        {
-            int result;
-            while ((result = ffmpeg.avcodec_receive_frame(_decoder, _decoded)) >= 0)
-            {
-                try
-                {
-                    ffmpeg.av_frame_unref(_converted);
-                    _converted->format = (int)_encoder->sample_fmt;
-                    ffmpeg.av_channel_layout_copy(&_converted->ch_layout, &_encoder->ch_layout);
-                    _converted->sample_rate = _encoder->sample_rate;
-                    NativeVideo.Check(ffmpeg.swr_convert_frame(_resampler, _converted, _decoded), "音频重采样");
-                    if (_converted->nb_samples > 0) EncodeFrame(_converted);
-                }
-                finally { ffmpeg.av_frame_unref(_decoded); }
-            }
-            if (result != NativeVideo.Again && result != ffmpeg.AVERROR_EOF)
-                NativeVideo.Check(result, "音频解码输出");
-        }
-
-        private void FlushDecoder()
-        {
-            if (_copy || _eof) { _eof = true; return; }
-            ffmpeg.avcodec_send_packet(_decoder, null);
-            DecodeAll();
-            _eof = true;
-        }
-
-        private void EncodeFrame(AVFrame* frame)
-        {
-            if (_gain != 1 && _encoder->sample_fmt is AVSampleFormat.AV_SAMPLE_FMT_FLTP or AVSampleFormat.AV_SAMPLE_FMT_FLT)
-            {
-                var channels = _encoder->sample_fmt == AVSampleFormat.AV_SAMPLE_FMT_FLTP
-                    ? frame->ch_layout.nb_channels : 1;
-                var count = frame->nb_samples * channels;
-                for (var plane = 0; plane < (channels > 1 && _encoder->sample_fmt == AVSampleFormat.AV_SAMPLE_FMT_FLTP ? channels : 1); plane++)
-                {
-                    var samples = (float*)frame->data[(uint)plane];
-                    var per = _encoder->sample_fmt == AVSampleFormat.AV_SAMPLE_FMT_FLTP ? frame->nb_samples : count;
-                    for (var i = 0; i < per; i++) samples[i] *= (float)_gain;
-                }
-            }
-            frame->pts = _samples;
-            _samples += frame->nb_samples;
-            NativeVideo.Check(ffmpeg.avcodec_send_frame(_encoder, frame), "音频编码提交");
-            DrainEncoder();
-        }
-
-        private void DrainEncoder()
-        {
-            int result;
-            while ((result = ffmpeg.avcodec_receive_packet(_encoder, _packet)) >= 0)
-            {
-                ffmpeg.av_packet_rescale_ts(_packet, _encoder->time_base, _out->time_base);
-                _packet->stream_index = _out->index;
-                NativeVideo.Check(ffmpeg.av_interleaved_write_frame(_format, _packet), "写音频包");
-                ffmpeg.av_packet_unref(_packet);
-            }
-            if (result != NativeVideo.Again && result != ffmpeg.AVERROR_EOF)
-                NativeVideo.Check(result, "音频编码输出");
-        }
-
-        public void Dispose()
-        {
-            if (_disposed) return;
-            _disposed = true;
-            var input = _input; var decoder = _decoder; var encoder = _encoder;
-            var resampler = _resampler; var decoded = _decoded; var converted = _converted;
-            var packet = _packet; var pending = _pending;
-            ffmpeg.av_packet_free(&pending);
-            ffmpeg.av_packet_free(&packet);
-            ffmpeg.av_frame_free(&converted);
-            ffmpeg.av_frame_free(&decoded);
-            ffmpeg.swr_free(&resampler);
-            ffmpeg.avcodec_free_context(&encoder);
-            ffmpeg.avcodec_free_context(&decoder);
-            ffmpeg.avformat_close_input(&input);
-        }
-    }
 }

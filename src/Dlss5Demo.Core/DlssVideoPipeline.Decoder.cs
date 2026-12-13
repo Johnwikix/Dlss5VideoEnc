@@ -36,7 +36,7 @@ public static unsafe partial class DlssVideoPipeline
     /// RGBA8 / RGBA64LE 半浮点帧。NVDEC 首帧失败时自动模式从头回退软件解码，
     /// 不在已出帧后混用两种解码（保持时间性 NR/补帧历史一致）。
     /// </summary>
-    internal sealed class FrameDecoder : IAsyncDisposable
+    internal sealed class FrameDecoder : IAsyncDisposable, IDisposable
     {
         private readonly string _input;
         private readonly TranscodeOptions _options;
@@ -100,8 +100,14 @@ public static unsafe partial class DlssVideoPipeline
             // This callback also covers a cancellation between disposing the
             // failed hardware decoder and starting its software replacement.
             _cancellation = token.Register(Abort);
+            try { OpenWithFallback(); }
+            catch { Dispose(); throw; }
+        }
+
+        private void OpenWithFallback()
+        {
             try { Open(_nvdec); }
-            catch (Exception error) when (_nvdec && options.DecodeMode == VideoDecodeMode.Auto
+            catch (Exception error) when (_nvdec && _options.DecodeMode == VideoDecodeMode.Auto
                 && error is not OperationCanceledException)
             {
                 PipelineLog.Info("NVDEC 初始化失败，从头软件解码；原因: " + error.Message.Split('\n')[0]);
@@ -109,8 +115,8 @@ public static unsafe partial class DlssVideoPipeline
                 Open(false);
             }
             PipelineLog.Info(_nvdec
-                ? $"解码请求: NVDEC / CUDA {options.DecodeDeviceIndex}，{video.Codec} / {video.PixelFormat} → {_surface} → {(hdr ? "RGBA16" : "RGBA8")}；等待实际首帧确认。"
-                : $"解码方式: 软件解码（{(options.DecodeMode == VideoDecodeMode.Software ? "显式指定" : $"未接入 {video.Codec}/{video.PixelFormat} 的 NVDEC 表面")}）。");
+                ? $"解码请求: NVDEC / CUDA {_options.DecodeDeviceIndex}，{_video.Codec} / {_video.PixelFormat} → {_surface}；等待实际首帧确认。"
+                : $"解码方式: 软件解码（{(_options.DecodeMode == VideoDecodeMode.Software ? "显式指定" : $"未接入 {_video.Codec}/{_video.PixelFormat} 的 NVDEC 表面")}）。");
         }
 
         /// <summary>中断回调触发的 AVERROR_EXIT 是取消，不是转码失败。</summary>
@@ -145,6 +151,7 @@ public static unsafe partial class DlssVideoPipeline
                 if (_codec == null || _frame == null || _out == null || _packet == null) throw new OutOfMemoryException();
                 NativeVideo.Check(ffmpeg.avcodec_parameters_to_context(_codec, stream->codecpar), "解码参数");
                 var par = stream->codecpar;
+                _codec->pkt_timebase = stream->time_base;
                 _primaries = par->color_primaries;
                 _transfer = par->color_trc;
                 _space = par->color_space;
@@ -172,11 +179,16 @@ public static unsafe partial class DlssVideoPipeline
             }
         }
 
-        internal bool ReadFrame(Span<byte> destination)
+        internal AVStream* VideoStream => _format->streams[_index];
+        internal AVRational TimeBase => VideoStream->time_base;
+        internal AVFrame* Current => _out;
+
+        // The frame reference is valid until the next read or disposal.
+        internal bool ReadFrame(Span<byte> destination, bool native = false)
         {
             while (true)
             {
-                try { return ReadOnce(destination); }
+                try { return ReadOnce(destination, native); }
                 catch (Exception ex) when (_nvdec && _frames == 0
                     && ex is not OperationCanceledException and not OutOfMemoryException)
                 {
@@ -195,8 +207,9 @@ public static unsafe partial class DlssVideoPipeline
             }
         }
 
-        private bool ReadOnce(Span<byte> destination)
+        private bool ReadOnce(Span<byte> destination, bool native)
         {
+            if (native) ffmpeg.av_frame_unref(_out);
             _token.ThrowIfCancellationRequested();
             if (_aborted) throw new OperationCanceledException("解码已停止。", _token);
             if (_limit is { } limit && _frames >= limit) return false;
@@ -237,6 +250,17 @@ public static unsafe partial class DlssVideoPipeline
                         // hwdownload 只接受硬件帧：解码器静默回退软件输出视为 NVDEC 协商失败。
                         if (_nvdec) throw new InvalidDataException("NVDEC 未协商 CUDA 输出。");
                         source = _frame;
+                    }
+                    if (native)
+                    {
+                        if (source != _frame)
+                            NativeVideo.Check(ffmpeg.av_frame_copy_props(source, _frame), "复制解码帧属性");
+                        source->pts = _frame->best_effort_timestamp;
+                        ApplyColorTags(source);
+                        ffmpeg.av_frame_move_ref(_out, source);
+                        if (_frames++ == 0)
+                            PipelineLog.Info(_nvdec ? "NVDEC 已确认: 首帧经过 CUDA 硬件表面回读。" : "软件解码已确认: 已收到完整首帧。");
+                        return true;
                     }
                     EnsureGraph(source);
                     ApplyColorTags(source);
@@ -379,10 +403,15 @@ public static unsafe partial class DlssVideoPipeline
             if (_interrupt.IsAllocated) _interrupt.Free();
         }
 
-        public ValueTask DisposeAsync()
+        public void Dispose()
         {
             _cancellation.Dispose();
             ReleaseNative();
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
             return ValueTask.CompletedTask;
         }
     }

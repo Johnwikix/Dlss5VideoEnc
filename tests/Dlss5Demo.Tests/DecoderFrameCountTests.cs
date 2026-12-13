@@ -149,7 +149,7 @@ internal static class DecoderFrameCountTests
         return found;
     }
 
-    private static long CountFrames(string path) => long.Parse(Run("ffprobe",
+    internal static long CountFrames(string path) => long.Parse(Run("ffprobe",
         ["-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", path]).Trim());
 
     private sealed class CompletionProgress : IProgress<TranscodeProgress>
@@ -158,7 +158,7 @@ internal static class DecoderFrameCountTests
         public void Report(TranscodeProgress value) => Last = value;
     }
 
-    private static string Run(string executable, string[] arguments)
+    internal static string Run(string executable, string[] arguments)
     {
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (string argument in arguments) start.ArgumentList.Add(argument);
