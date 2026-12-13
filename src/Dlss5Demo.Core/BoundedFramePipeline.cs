@@ -24,7 +24,8 @@ internal static class BoundedFramePipeline
     };
 
     internal static long RunStages<T>(IReadOnlyList<T> buffers, Func<T, long, bool> read,
-        Stage<T>[] stages, Action<T, long> write, Action abort, CancellationToken cancellationToken)
+        Stage<T>[] stages, Action<T, long> write, Action abort, CancellationToken cancellationToken,
+        bool drainEncodedPrefix = false)
     {
         if (buffers.Count < 2) throw new ArgumentException("At least two frame buffers are required.", nameof(buffers));
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -81,7 +82,9 @@ internal static class BoundedFramePipeline
             }));
             Task.WaitAll(workers.ToArray());
             failure?.Throw();
-            cancellationToken.ThrowIfCancellationRequested();
+            // GPU encoders need their cache finalized before cancellation can be
+            // reported to the caller. Never turn a stage failure into a short EOF.
+            if (!drainEncodedPrefix) cancellationToken.ThrowIfCancellationRequested();
             return written;
         }
         finally

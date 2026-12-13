@@ -334,7 +334,7 @@ public partial class WorkbenchView : UserControl
 
     private void RenderPreviewFrames(object? sender, EventArgs e)
     {
-        if (_latestProgress.TakeLatest() is { } progress)
+        if (_latestProgress.TakeLatest() is { } progress && _runningItem != null && _cancellationTokenSource?.IsCancellationRequested != true)
             ApplyProgress(progress);
         using var frame = _previewBuffer?.TakeLatest();
         if (frame != null)
@@ -560,7 +560,7 @@ public partial class WorkbenchView : UserControl
 
     private void OpenLatestOutput_Click(object? sender, RoutedEventArgs e)
     {
-        if ((sender as Button)?.DataContext is not QueueItem { CanOpenOutput: true, LatestOutput: { } path } item) return;
+        if ((sender as Button)?.DataContext is not QueueItem { CanOpenOutput: true, RevealPath: { } path } item) return;
 
         item.SetOpeningOutput(true);
         if (!_outputDirectoryRequests.Writer.TryWrite((item, path)))
@@ -916,11 +916,10 @@ public partial class WorkbenchView : UserControl
             Log($"开始转码 ({index}): {item.FileName} → {Path.GetFileName(output)} · {batchOptions.VideoEncoder} · {orderLabel}");
             try
             {
-                var progress = new Progress<TranscodeProgress>(update => _latestProgress.Publish(update));
                 var options = batchOptions with { PreviewSink = _previewBuffer };
                 var result = replaceOutput
-                    ? await ReplaceOutputAsync(item.InputPath, output, options, progress, token)
-                    : await DlssVideoPipeline.RunAsync(item.InputPath, output, options, progress, token);
+                    ? await ReplaceOutputAsync(item.InputPath, output, options, _latestProgress, token)
+                    : await DlssVideoPipeline.RunAsync(item.InputPath, output, options, _latestProgress, token);
                 _lastOutputPath = result.OutputPath;
                 item.SetDone(result, batchOptions.EnableInterpolation, batchOptions.InterpolationMultiplier);
                 done++;
@@ -934,9 +933,13 @@ public partial class WorkbenchView : UserControl
                 }
                 Log($"完成 ({index}): {item.FileName} · {result.FramesProcessed} 帧 · {result.AverageFps:0.0} fps · {result.OutputBytes / 1048576.0:0.0} MiB");
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException error)
             {
-                item.SetCancelled();
+                var partialPath = (error as TranscodeCanceledException)?.OutputPath;
+                item.SetCancelled(partialPath);
+                StatusText.Text = partialPath == null ? "已取消" : $"已保留片段 · {Path.GetFileName(partialPath)}";
+                LivePreviewText.Text = "已取消";
+                if (partialPath != null) Log($"已保留片段: {partialPath}");
                 Log($"已取消: {item.FileName} · 队列停止");
                 break;
             }
@@ -963,7 +966,8 @@ public partial class WorkbenchView : UserControl
         if (generation == _runGeneration)
         {
             QueueStatusText.Text = $"队列结束 · 成功 {done} · 失败 {failed} · 跳过 {skipped}";
-            PipelineStatus.Text = failed == 0 && skipped == 0 && done > 0 ? "队列完成 · 全部成功"
+            PipelineStatus.Text = token.IsCancellationRequested ? "队列已取消"
+                : failed == 0 && skipped == 0 && done > 0 ? "队列完成 · 全部成功"
                 : done + failed + skipped == 0 ? "管线就绪" : $"队列结束 · 成功 {done} / 失败 {failed} / 跳过 {skipped}";
         }
         Log($"队列结束: 成功 {done} · 失败 {failed} · 跳过 {skipped}");
@@ -977,30 +981,59 @@ public partial class WorkbenchView : UserControl
         Directory.CreateDirectory(directory);
         var stagedPath = Path.Combine(directory, "output" + Path.GetExtension(output));
         var actualPath = stagedPath;
+        bool keepStaged = false;
         try
         {
             var result = await DlssVideoPipeline.RunAsync(input, stagedPath, options, progress, token);
             actualPath = result.OutputPath;
+            if (token.IsCancellationRequested && !StillImage.IsImageFile(input))
+                throw new TranscodeCanceledException(actualPath, token);
             token.ThrowIfCancellationRequested();
             File.Move(actualPath, output, overwrite: true);
             return result with { OutputPath = output };
         }
-        finally
+        catch (TranscodeCanceledException cancelled)
         {
+            actualPath = cancelled.OutputPath;
+            string partialPath;
             try
             {
-                File.Delete(actualPath);
-                if (actualPath != stagedPath) File.Delete(stagedPath);
-                Directory.Delete(directory);
+                partialPath = OutputFileNames.Available(output);
+                File.Move(actualPath, partialPath);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                Log($"无法清理临时输出目录 {directory}：{error.Message}");
+                keepStaged = true;
+                Log($"片段移出临时目录失败，保留在 {actualPath}：{error.Message}");
+                throw new TranscodeCanceledException(actualPath, token);
+            }
+            throw new TranscodeCanceledException(partialPath, token);
+        }
+        finally
+        {
+            if (!keepStaged)
+            {
+                try
+                {
+                    File.Delete(actualPath);
+                    if (actualPath != stagedPath) File.Delete(stagedPath);
+                    Directory.Delete(directory);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    Log($"无法清理临时输出目录 {directory}：{error.Message}");
+                }
             }
         }
     }
 
-    private void Cancel_Click(object? sender, RoutedEventArgs e) { _cancellationTokenSource?.Cancel(); StatusText.Text = "正在取消…"; }
+    private void Cancel_Click(object? sender, RoutedEventArgs e) => RequestCancellation();
+
+    internal void RequestCancellation()
+    {
+        StatusText.Text = "正在取消，等待处理结束…";
+        _cancellationTokenSource?.Cancel();
+    }
 
     private void Compare_Click(object? sender, RoutedEventArgs e)
     {
@@ -1013,12 +1046,12 @@ public partial class WorkbenchView : UserControl
 
     private void ClearLog_Click(object? sender, RoutedEventArgs e) => LogBox.Text = "";
 
-    private sealed class LatestProgress
+    private sealed class LatestProgress : IProgress<TranscodeProgress>
     {
         private readonly object _gate = new();
         private TranscodeProgress? _latest;
 
-        public void Publish(TranscodeProgress progress)
+        public void Report(TranscodeProgress progress)
         {
             lock (_gate) _latest = progress;
         }

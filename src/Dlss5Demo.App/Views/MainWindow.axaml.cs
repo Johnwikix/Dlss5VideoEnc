@@ -13,6 +13,7 @@ namespace Dlss5Demo.App.Views;
 public partial class MainWindow : FAAppWindow
 {
     private readonly AppSession _session;
+    private bool _waitingForPipeline;
 
     public MainWindow()
     {
@@ -28,6 +29,21 @@ public partial class MainWindow : FAAppWindow
 
     /// <summary>当前管线任务；进程退出前等待 native 清理完成。</summary>
     public Task PipelineTask => WorkbenchPage.PipelineTask;
+
+    protected override async void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+        if (e.Cancel || PipelineTask.IsCompleted) return;
+        // Keep the dispatcher alive for the queue continuation and any staged file move.
+        e.Cancel = true;
+        if (_waitingForPipeline) return;
+        _waitingForPipeline = true;
+        IsEnabled = false;
+        WorkbenchPage.RequestCancellation();
+        try { await PipelineTask; }
+        catch (Exception error) { Serilog.Log.Warning(error, "关闭时等待转码收尾失败。"); }
+        Avalonia.Threading.Dispatcher.UIThread.Post(Close);
+    }
 
     private void OnNrDirectoryChanged(string? preferredRuntimeId) =>
         WorkbenchPage.OnNrRuntimeDirectoryChanged(preferredRuntimeId);

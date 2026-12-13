@@ -29,11 +29,11 @@ public static partial class DlssVideoPipeline
             var outcome = await Task.Run(() => CudaRifePipeline.Run(input, temporary, options, video, totalFrames, model, progress, ct), ct).ConfigureAwait(false);
             long frames = outcome.Frames;
             var finalize = Stopwatch.StartNew();
-            int scale = RtxVideoSuperResolutionHost.NormalizeScale(options.SuperResolutionScale);
             await Task.Run(() => RemuxEncoded(input, output, options, video, temporary,
-                frames * options.InterpolationMultiplier), ct).ConfigureAwait(false);
+                frames * options.InterpolationMultiplier)).ConfigureAwait(false);
             var elapsed = outcome.Elapsed + finalize.Elapsed;
-            progress?.Report(new TranscodeProgress(frames, frames, frames / elapsed.TotalSeconds, elapsed));
+            if (!ct.IsCancellationRequested)
+                progress?.Report(new TranscodeProgress(frames, frames, frames / elapsed.TotalSeconds, elapsed));
             return new TranscodeResult { OutputPath = output, FramesProcessed = frames, Elapsed = elapsed,
                 AverageFps = frames / elapsed.TotalSeconds, OutputBytes = new FileInfo(output).Length };
         }
@@ -145,9 +145,10 @@ public static partial class DlssVideoPipeline
                             progress?.Report(new TranscodeProgress(index + 1, totalFrames, (index + 1) / clock.Elapsed.TotalSeconds, clock.Elapsed));
                             lastProgress = clock.Elapsed;
                         }
-                    }, () => { decoder.Abort(); enhancement.Abort(); }, ct);
+                    }, () => { decoder.Abort(); enhancement.Abort(); }, ct, drainEncodedPrefix: true);
+                if (written == 0) ct.ThrowIfCancellationRequested();
                 encoder.Complete(); clock.Stop(); metrics.Report(written); enhancement.ReportMetrics(written);
-                CheckDecodedFrameCount(written, totalFrames);
+                if (!ct.IsCancellationRequested) CheckDecodedFrameCount(written, totalFrames);
                 return (written, clock.Elapsed);
 
                 void Process(BoundedFramePipeline.Frame<Slot> first, BoundedFramePipeline.Frame<Slot> second, CancellationToken token)
@@ -246,7 +247,7 @@ public static partial class DlssVideoPipeline
                 else { _vsr.Process(input, output); _nr.ProcessDevice(output, output); }
             }
             internal void ReportMetrics(long frames) => _nr?.ReportMetrics(frames);
-            internal void Abort() => _worker?.Abort();
+            internal void Abort() => _worker?.AbortIfStalled();
             public void Dispose()
             {
                 Exception? failure = null;
@@ -362,7 +363,7 @@ public static partial class DlssVideoPipeline
             {
                 if (_complete) return;
                 if (!_hasPrevious) throw new InvalidDataException("输入中没有完整视频帧。");
-                for (int i = 1; i < _multiplier; i++) { _token.ThrowIfCancellationRequested(); Repeat(); }
+                for (int i = 1; i < _multiplier && !_token.IsCancellationRequested; i++) Repeat();
                 _encoder.Complete(); _complete = true;
             }
             public override void Flush() { }
@@ -475,6 +476,7 @@ public static partial class DlssVideoPipeline
                         {
                             ct.ThrowIfCancellationRequested();
                             result = ffmpeg.av_read_frame(_format, _packet);
+                            if (result == ffmpeg.AVERROR_EXIT) ct.ThrowIfCancellationRequested();
                             if (result == ffmpeg.AVERROR_EOF)
                             { NativeVideo.Check(ffmpeg.avcodec_send_packet(_codec, null), "NVDEC EOF"); _ended = true; break; }
                             NativeVideo.Check(result, "NVDEC demux");

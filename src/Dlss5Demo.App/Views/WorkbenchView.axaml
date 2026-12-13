@@ -63,7 +63,7 @@
                                                    Foreground="{Binding StatusBrush}" FontSize="12"
                                                    VerticalAlignment="Center" />
                                         <Button Grid.Column="3" Content="{Binding OpenOutputText}" Click="OpenLatestOutput_Click"
-                                                IsEnabled="{Binding CanOpenOutput}" ToolTip.Tip="{Binding LatestOutput}"
+                                                IsEnabled="{Binding CanOpenOutput}" ToolTip.Tip="{Binding RevealPath}"
                                                 FontSize="12" Padding="8,0" MinHeight="24" VerticalAlignment="Center"
                                                 AutomationProperties.Name="打开最新输出所在的文件夹" />
                                         <Button Grid.Column="4" Content="✕" Click="RemoveItem_Click"

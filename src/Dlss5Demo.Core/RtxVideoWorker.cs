@@ -22,6 +22,7 @@ public sealed unsafe class RtxVideoWorker : IDisposable
     private BinaryReader? _responses;
     private Task<string>? _errors;
     private bool _disposed, _ready;
+    private Timer? _abortTimer;
     private long _sourceBytes, _processBytes, _slotBytes;
     internal int FrameCapacity { get; private set; }
     internal VsrEncoderConfiguration? Encoder { get; private set; }
@@ -172,10 +173,17 @@ public sealed unsafe class RtxVideoWorker : IDisposable
         try { if (_process is { HasExited: false }) _process.Kill(entireProcessTree: true); } catch { }
     }
 
+    // Allow an in-flight frame and NVENC drain to finish, but still unblock a stalled driver.
+    internal void AbortIfStalled()
+    {
+        _abortTimer ??= new Timer(_ => Abort(), null, TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan);
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        _abortTimer?.Dispose();
         if (_ready && _process is { HasExited: false })
         {
             try

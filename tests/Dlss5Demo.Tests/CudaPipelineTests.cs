@@ -96,7 +96,12 @@ internal static class CudaPipelineTests
                 await DlssVideoPipeline.RunAsync(input, Path.Combine(root, "cancel.mp4"), Options(), new CancelProgress(stop), stop.Token).WaitAsync(TimeSpan.FromSeconds(30));
                 throw new Exception("CUDA pipeline ignored cancellation");
             }
-            catch (OperationCanceledException) { Console.WriteLine("PASS native CUDA cancellation joins workers and releases retained frames"); }
+            catch (TranscodeCanceledException ex) when (stop.IsCancellationRequested)
+            {
+                var partial = MediaProbe.Probe(ex.OutputPath);
+                Require(partial.FrameCount == 4 && partial.HasAudio, "CUDA cancellation lost encoded frames or audio.");
+                Console.WriteLine("PASS native CUDA cancellation finalizes four interpolated frames with audio");
+            }
             await Run("restart", input, Options(), true);
             Console.WriteLine("CUDA artifacts: " + root);
         }

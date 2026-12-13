@@ -58,6 +58,13 @@ public sealed record TranscodeOptions
 public sealed record TranscodeProgress(
     long FramesDone, long TotalFrames, double Fps, TimeSpan Elapsed);
 
+/// <summary>Cancellation with a finalized video. The file is closed before the caller observes this exception.</summary>
+public sealed class TranscodeCanceledException(string outputPath, CancellationToken token)
+    : OperationCanceledException("已取消，已保存部分视频。", token)
+{
+    public string OutputPath { get; } = outputPath;
+}
+
 public sealed record TranscodeResult
 {
     public required string OutputPath { get; init; }
@@ -165,6 +172,29 @@ public static partial class DlssVideoPipeline
             ? new VulkanInterpolationSession(plan.ProcessWidth, plan.ProcessHeight, plan.Hdr, video, options.InterpolationMultiplier, options.UseLinearVulkanImages) : null;
         using var outputOwnership = OutputFileNames.Reserve(outputPath);
         outputPath = outputOwnership.Path;
+        try
+        {
+            var result = await EncodeVideoAsync(inputPath, outputPath, options, video, plan, progress,
+                cancellationToken, rife, vulkan, hdrMapper).ConfigureAwait(false);
+            if (cancellationToken.IsCancellationRequested)
+                throw new TranscodeCanceledException(outputPath, cancellationToken);
+            return result;
+        }
+        catch (Exception error) when (cancellationToken.IsCancellationRequested && error is not TranscodeCanceledException)
+        {
+            // No finalized clip was reported. Remove only our own reservation.
+            outputOwnership.Dispose();
+            try { File.Delete(outputPath); }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+            { PipelineLog.Info($"无法清理未完成的输出 {outputPath}：{cleanup.Message}"); }
+            throw;
+        }
+    }
+
+    private static async Task<TranscodeResult> EncodeVideoAsync(string inputPath, string outputPath,
+        TranscodeOptions options, VideoInfo video, ProcessingPlan plan, IProgress<TranscodeProgress>? progress,
+        CancellationToken cancellationToken, RifeGpuSession? rife, VulkanInterpolationSession? vulkan, DriverHdrMapper? hdrMapper)
+    {
         PipelineLog.Info($"管线开始: {Path.GetFileName(inputPath)} → {Path.GetFileName(outputPath)} · {options.VideoEncoder}");
 
         var totalFrames = options.MaxFrames is { } limit
@@ -192,7 +222,7 @@ public static partial class DlssVideoPipeline
         (long Frames, TimeSpan Elapsed) outcome;
         if (vsr?.GpuEncoding == true)
         {
-            using var cancellation = cancellationToken.Register(() => { decoder.Abort(); vsr.Abort(); });
+            using var cancellation = cancellationToken.Register(vsr.AbortIfStalled);
             outcome = await Task.Run(() => RunFrameStream(
                 decoder, Stream.Null, host, vsr, plan, totalFrames, options.LogPath, progress,
                 options.EnablePreviewFrames ? options.PreviewSink : null, options.PreviewFramesPerSecond,
@@ -200,7 +230,7 @@ public static partial class DlssVideoPipeline
             var finalize = Stopwatch.StartNew();
             vsr.FinishEncoding();
             await Task.Run(() => RemuxEncoded(inputPath, outputPath, options, video,
-                vsr.Encoder!.OutputPath, outcome.Frames), cancellationToken).ConfigureAwait(false);
+                vsr.Encoder!.OutputPath, outcome.Frames)).ConfigureAwait(false);
             outcome.Elapsed += finalize.Elapsed;
             PipelineLog.Info($"VSR 编码排空与封装: {finalize.Elapsed.TotalMilliseconds:0} ms（计入最终处理耗时）");
         }
@@ -211,13 +241,12 @@ public static partial class DlssVideoPipeline
             {
                 using var encoder = new CudaRifePipeline.HostInputEncoder(cache, options,
                     video with { Width = plan.ProcessWidth, Height = plan.ProcessHeight }, rife, cancellationToken);
-                using var cancellation = cancellationToken.Register(decoder.Abort);
                 outcome = await Task.Run(() => RunFrameStream(decoder, encoder, host, vsr, plan, totalFrames,
                     options.LogPath, progress, options.EnablePreviewFrames ? options.PreviewSink : null,
                     options.PreviewFramesPerSecond, video.Fps, options.UseAsyncNrQueue, cancellationToken)).ConfigureAwait(false);
                 var finalize = Stopwatch.StartNew();
                 encoder.Complete();
-                await Task.Run(() => RemuxEncoded(inputPath, outputPath, options, video, cache, encoder.OutputFrames), cancellationToken).ConfigureAwait(false);
+                await Task.Run(() => RemuxEncoded(inputPath, outputPath, options, video, cache, encoder.OutputFrames)).ConfigureAwait(false);
                 outcome.Elapsed += finalize.Elapsed;
             }
             finally { try { File.Delete(cache); } catch (IOException) { } }
@@ -226,11 +255,20 @@ public static partial class DlssVideoPipeline
         {
             await using var encoder = new RawVideoEncoder(inputPath, outputPath, options, video,
                 plan.ProcessWidth, plan.ProcessHeight, plan.Hdr, cancellationToken);
-            using var cancellation = cancellationToken.Register(() => { decoder.Abort(); encoder.Close(); });
-            outcome = await Task.Run(() => RunFrameLoop(
-                decoder, encoder, host, vsr, plan, totalFrames, options.LogPath, progress,
-                options.EnablePreviewFrames ? options.PreviewSink : null,
-                options.PreviewFramesPerSecond, video.Fps, options.UseAsyncNrQueue, cancellationToken, rife, vulkan, options.InterpolationMultiplier, hdrMapper)).ConfigureAwait(false);
+            // The decoder interrupts its own reads. Only the pipeline owner may drain or
+            // free the encoder, after RunFrameCore has joined every worker.
+            try
+            {
+                outcome = await Task.Run(() => RunFrameLoop(
+                    decoder, encoder, host, vsr, plan, totalFrames, options.LogPath, progress,
+                    options.EnablePreviewFrames ? options.PreviewSink : null,
+                    options.PreviewFramesPerSecond, video.Fps, options.UseAsyncNrQueue, cancellationToken, rife, vulkan, options.InterpolationMultiplier, hdrMapper)).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                encoder.FinishCancelledOutput(outputPath);
+                throw;
+            }
         }
 
         var outputInfo = new FileInfo(outputPath);
@@ -356,7 +394,6 @@ public static partial class DlssVideoPipeline
                 await using (var decoder = new FrameDecoder(inputPath, options, video, plan.Hdr, cancellationToken))
                 await using (var raw = new FileStream(rawPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
                 {
-                    using var cancellation = cancellationToken.Register(decoder.Abort);
                     using var hdr = hdrMapper == null ? null : new DriverHdrFrameStream(hdrMapper, raw, cancellationToken);
                     Stream destination = hdr ?? (Stream)raw;
                     using InterpolationFrameStream? interpolation = rife != null ? new RifeFrameStream(destination, rife, options.InterpolationMultiplier, cancellationToken)
@@ -380,7 +417,12 @@ public static partial class DlssVideoPipeline
             {
                 using var second = new RawVideoEncoder(inputPath, outputPath, options, video,
                     plan.ProcessWidth, plan.ProcessHeight, plan.Hdr, cancellationToken, rawPath, pass: 2, passLog);
-                second.RunFromRawFile();
+                try { second.RunFromRawFile(); }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    second.FinishCancelledOutput(outputPath);
+                    throw;
+                }
             }, cancellationToken).ConfigureAwait(false);
 
             started.Stop();
@@ -489,6 +531,7 @@ public static partial class DlssVideoPipeline
             if (host != null) PipelineLog.Info($"NR 提交队列: {capacity} 帧（单线程按序提交/回读）");
             if (vsr != null) PipelineLog.Info($"VSR 逐帧处理；GPU 编码={vsr.GpuEncoding}");
             var gpuEncoding = vsr?.GpuEncoding == true;
+            long vsrEncoded = 0;
             var previewWidth = gpuEncoding ? vsr!.Encoder!.PreviewWidth : plan.ProcessWidth;
             var previewHeight = gpuEncoding ? vsr!.Encoder!.PreviewHeight : plan.ProcessHeight;
             var metrics = new PipelineStageMetrics("管线", "read", "vsr", "flow", "prepare", "nr", "history", "write", "preview", "nr_submit", "nr_readback");
@@ -509,6 +552,7 @@ public static partial class DlssVideoPipeline
                     || totalFrames <= 0 || stopwatch.Elapsed - lastCapture >= previewInterval);
                 var started = metrics.Start();
                 vsr!.ProcessFrame(frame.Slot, capture);
+                if (gpuEncoding) vsrEncoded++;
                 metrics.Record(1, started);
                 frame.HasPreview = !gpuEncoding || capture;
                 if (capture) lastCapture = stopwatch.Elapsed;
@@ -634,7 +678,19 @@ public static partial class DlssVideoPipeline
             }
             if (vsr != null && plan.NrFirst) stages.Add(BoundedFramePipeline.PerFrame<VideoFrameSlot>(SuperResolution));
             var processed = BoundedFramePipeline.RunStages(slots, Read, stages.ToArray(), Write,
-                () => { vsr?.Abort(); abort(); }, cancellationToken);
+                () =>
+                {
+                    if (!cancellationToken.IsCancellationRequested) vsr?.Abort();
+                    else if (!gpuEncoding) vsr?.AbortIfStalled();
+                    abort();
+                }, cancellationToken, drainEncodedPrefix: gpuEncoding || destination is CudaRifePipeline.HostInputEncoder);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                // VSR encodes in its own stage, which may be ahead of the preview writer.
+                if (gpuEncoding) processed = vsrEncoded;
+                if (processed == 0) cancellationToken.ThrowIfCancellationRequested();
+                return (processed, stopwatch.Elapsed);
+            }
             CheckDecodedFrameCount(processed, totalFrames);
             // EOF/limit reads never overwrite a slot. The final written frame is
             // still valid here after all workers have joined.

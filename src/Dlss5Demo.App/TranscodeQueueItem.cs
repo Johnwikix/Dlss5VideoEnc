@@ -33,8 +33,10 @@ internal sealed class QueueItem : INotifyPropertyChanged
     public bool IsImage => StillImage.IsImageFile(InputPath);
 
     public string? LatestOutput { get; private set; }
+    // Partial clips can be revealed, but are never targets for "overwrite last output".
+    public string? RevealPath { get; private set; }
     private bool _openingOutput;
-    public bool CanOpenOutput => LatestOutput is not null && !_openingOutput;
+    public bool CanOpenOutput => RevealPath is not null && !_openingOutput;
     public string OpenOutputText => _openingOutput ? "打开中…" : "打开输出目录";
 
     public void SetOpeningOutput(bool opening)
@@ -104,7 +106,8 @@ internal sealed class QueueItem : INotifyPropertyChanged
     public void SetDone(TranscodeResult result, bool interpolated, int multiplier)
     {
         LatestOutput = result.OutputPath;
-        Raise(nameof(LatestOutput), nameof(CanOpenOutput));
+        RevealPath = result.OutputPath;
+        Raise(nameof(LatestOutput), nameof(RevealPath), nameof(CanOpenOutput));
         if (IsImage)
         {
             SetState(QueueItemState.Done,
@@ -118,6 +121,14 @@ internal sealed class QueueItem : INotifyPropertyChanged
     }
 
     public void SetFailed(string error) => SetState(QueueItemState.Failed, "失败: " + error.Split('\n')[0]);
-    public void SetCancelled() => SetState(QueueItemState.Cancelled, "已取消");
+    public void SetCancelled(string? partialPath)
+    {
+        if (partialPath != null)
+        {
+            RevealPath = partialPath;
+            Raise(nameof(RevealPath), nameof(CanOpenOutput));
+        }
+        SetState(QueueItemState.Cancelled, partialPath == null ? "已取消" : "已取消 · 已保留片段");
+    }
     public void SetSkipped() => SetState(QueueItemState.Skipped, "已跳过");
 }

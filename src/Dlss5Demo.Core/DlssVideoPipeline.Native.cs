@@ -284,7 +284,7 @@ public static unsafe partial class DlssVideoPipeline
         private AVStream* _stream;
         private AudioTrack? _audio;
         private long _frames, _lastVideoUs;
-        private bool _completed, _disposed;
+        private bool _completed, _disposed, _hasVideoPacket;
 
         internal long OutputFrames => _frames;
 
@@ -439,12 +439,21 @@ public static unsafe partial class DlssVideoPipeline
 
         private void WriteVideoPacket(AVPacket* packet)
         {
-            var end = Micros(packet->pts != ffmpeg.AV_NOPTS_VALUE ? packet->pts + packet->duration : 0, _codec->time_base);
+            // NVENC can omit duration. The codec time base is one output frame per tick.
+            var end = Micros(packet->pts != ffmpeg.AV_NOPTS_VALUE ? packet->pts + Math.Max(1, packet->duration) : 0, _codec->time_base);
             if (end > _lastVideoUs) _lastVideoUs = end;
             ffmpeg.av_packet_rescale_ts(packet, _codec->time_base, _stream->time_base);
             packet->stream_index = _stream->index;
             NativeVideo.Check(ffmpeg.av_interleaved_write_frame(_format, packet), "写视频包");
+            _hasVideoPacket = true;
             _audio?.PumpTo(_lastVideoUs);
+        }
+
+        internal void FinishCancelledOutput(string path)
+        {
+            if (_frames == 0) return;
+            Complete();
+            if (_hasVideoPacket) throw new TranscodeCanceledException(path, _token);
         }
 
         /// <summary>冲刷滤镜图、编码器与音轨并写 trailer。之后不得再写入。</summary>
@@ -459,6 +468,8 @@ public static unsafe partial class DlssVideoPipeline
             // 音轨按已编码视频时长截断（-shortest / -t 的等价物）。
             var frameRate = ffmpeg.av_q2d(_codec->framerate);
             var videoEndUs = frameRate > 0 ? (long)(_frames / frameRate * 1_000_000) : _lastVideoUs;
+            // A frame-rate filter may have emitted fewer frames than it received.
+            if (_token.IsCancellationRequested && _lastVideoUs > 0) videoEndUs = _lastVideoUs;
             _audio?.Finish(videoEndUs);
             NativeVideo.Check(ffmpeg.av_write_trailer(_format), "写文件尾");
         }

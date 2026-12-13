@@ -4,6 +4,66 @@ using Dlss5Demo.Core;
 
 internal static class DecoderFrameCountTests
 {
+    internal static async Task CancelOutputAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("cancel-output-").FullName;
+        try { await CheckCancelledClipsAsync(root); }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static async Task CheckCancelledClipsAsync(string root)
+    {
+        var input = Path.Combine(root, "source.mp4");
+        Run("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30",
+            "-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "4", "-c:v", "libx264",
+            "-preset", "ultrafast", "-c:a", "aac", input]);
+        var profile = new VideoTranscodeOptions { VideoCodec = VideoCodec.H264, HardwareBackend = HardwareBackend.Software };
+        var options = new TranscodeOptions { EnableNr = false, DecodeMode = VideoDecodeMode.Software,
+            Video = profile, VideoEncoder = VideoCodecNames.Encoder(profile) };
+        foreach (int delay in new[] { 9, 0, 17, 31 })
+        {
+            using var stop = new CancellationTokenSource();
+            string output = Path.Combine(root, $"cancel-{delay}.mp4");
+            var progress = new InlineProgress(p =>
+            {
+                if (p.FramesDone != 1) return;
+                if (delay == 0) stop.Cancel();
+                else stop.CancelAfter(delay);
+            });
+            try
+            {
+                var run = delay == 17 ? options with { Video = profile with { AudioCodec = AudioCodec.Aac } } : options;
+                await DlssVideoPipeline.RunAsync(input, output, run, progress, stop.Token).WaitAsync(TimeSpan.FromSeconds(30));
+                throw new Exception("Ignored cancellation");
+            }
+            catch (TranscodeCanceledException ex) when (stop.IsCancellationRequested)
+            {
+                Require(ex.OutputPath == output, "Wrong partial output path");
+            }
+            long frames = CountFrames(output);
+            var video = MediaProbe.Probe(output);
+            Require(frames is > 0 and < 120 && video.HasAudio && Math.Abs(video.DurationSeconds - frames / 30d) < .05,
+                "Missing partial video, audio or incorrect duration.");
+            Run("ffmpeg", ["-v", "error", "-xerror", "-i", output, "-f", "null", "-"]);
+            Console.WriteLine($"PASS Cancel after {delay} ms, {frames} decodable frames with audio");
+        }
+        var restart = await DlssVideoPipeline.RunAsync(input, Path.Combine(root, "retry.mp4"), options with { MaxFrames = 12 });
+        Require(CountFrames(restart.OutputPath) == 12, "Restart failed after cancellation.");
+        // Two-pass cache preparation has reserved the output, but no final video frames exist yet.
+        using var early = new CancellationTokenSource();
+        string empty = Path.Combine(root, "empty.mp4");
+        var twoPass = options with { Video = profile with { TwoPassEnabled = true, RateControl = RateControlMode.Bitrate } };
+        try
+        {
+            await DlssVideoPipeline.RunAsync(input, empty, twoPass, new InlineProgress(_ => early.Cancel()), early.Token)
+                .WaitAsync(TimeSpan.FromSeconds(30));
+            throw new Exception("Two-pass cache ignored cancellation.");
+        }
+        catch (OperationCanceledException ex) when (early.IsCancellationRequested && ex is not TranscodeCanceledException) { }
+        Require(!File.Exists(empty), "Early cancellation left a placeholder.");
+        Console.WriteLine("PASS Restart and cancellation before encoding");
+    }
+
     // An MP4 edit list can exclude a stored sample without changing nb_frames.
     // Exercise demux, decoder draining and the real transcode completion check.
     internal static async Task RunAsync(string? original = null)

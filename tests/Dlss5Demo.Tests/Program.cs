@@ -55,6 +55,7 @@ foreach (var test in tests)
     Console.WriteLine($"PASS {test.Name}");
 }
 Console.WriteLine($"{tests.Length} regression checks passed.");
+if (args.Contains("--cancel-output")) await DecoderFrameCountTests.CancelOutputAsync();
 var decodeCounts = Array.IndexOf(args, "--decode-counts");
 if (decodeCounts >= 0) await DecoderFrameCountTests.RunAsync(decodeCounts + 1 < args.Length && !args[decodeCounts + 1].StartsWith("--") ? args[decodeCounts + 1] : null);
 var nrPresets = Array.IndexOf(args, "--nr-presets");
@@ -542,7 +543,10 @@ static async Task PipelineIntegration(string input)
                 .WaitAsync(TimeSpan.FromSeconds(30));
             throw new Exception("SR pipeline ignored cancellation.");
         }
-        catch (OperationCanceledException) { }
+        catch (TranscodeCanceledException ex) when (cancel.IsCancellationRequested)
+        {
+            Check(MediaProbe.Probe(ex.OutputPath).FrameCount > 0, "SR cancellation lost the encoded frames.");
+        }
     }
     // A new SR session must start after all canceled workers and native state have been reclaimed.
     var restarted = await DlssVideoPipeline.RunAsync(input, Path.Combine(root, "restart.mp4"), Options("restart", 2))

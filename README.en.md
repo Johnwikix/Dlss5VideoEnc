@@ -157,7 +157,9 @@ Other comparison switches: `--gpu-temporal 0`, `--motion-guidance 0`, `--continu
 
 ### 🖥️ UI & Runtime Management
 
-“Open folder” reveals the selected source in Explorer. “Open output folder” opens the folder containing that queue item's latest successful result in Explorer. “Reset completed” returns finished items to the waiting state and keeps their existing outputs.
+“Open folder” reveals the selected source in Explorer. “Open output folder” locates the latest completed file or saved clip for that item. “Reset completed” returns finished items to the waiting state and keeps their existing outputs.
+
+When you cancel a transcode, the workbench stops accepting new frames, drains the encoder and finalizes the clip with the corresponding audio. Wait for the queue item to confirm that the clip was saved before opening it. Cancelling an overwrite saves the clip separately and preserves the last successful export. No clip is created before frames reach the final encoder, including during cache preparation and the analysis pass of software two-pass encoding. Closing the window also waits for finalization.
 
 Window and EXE icons use the same two-tone flat design optimized for small sizes; the vector source and generator are `src/Dlss5Demo.App/Assets/dlss5-video-enc.svg` and `tools\generate-icon.py` (MSIX assets come from `tools\generate-msix-assets.py`, which needs Pillow).
 
@@ -257,6 +259,9 @@ dotnet run --project tests/Dlss5Demo.Tests -c Release -- --compare-video "source
 # Per-stage profiling and real pipeline regressions (input needs at least 12 frames)
 $env:DLSS5_PROFILE = '1'
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --pipeline "short.mp4"
+
+# Generate an MP4 with audio and check cancellation, decoding and retry (requires ffmpeg and ffprobe on PATH)
+dotnet run --project tests/Dlss5Demo.Tests -c Release -- --cancel-output
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --vsr-transport "short.mp4"
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --nr-switch "short.mp4"
 # Standalone NR benchmark

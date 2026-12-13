@@ -170,7 +170,9 @@ dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 output-hdr.mp4 --
 
 迁移按文件粒度处理：内容相同的文件只保留一份；同名但内容不同的文件不会被覆盖，而是另存为 `nvngx_dlssnr (2).dll` 之类的副本；只读目录下复制成功但源文件删不掉时保留源文件并在结果里说明。迁移会改变版本 ID 前缀（`runtime/` ↔ `custom/`），已保存的选择自动重映射；新目录中的 DLL 随即出现在工作台的「NR 版本」列表里。
 
-队列工具栏的「打开目录」在资源管理器中定位选中的源文件。每项的「打开输出目录」在资源管理器中打开最近一次成功结果所在的文件夹。「重置已完成」把已结束的项恢复为待处理，保留已有输出。
+队列工具栏的「打开目录」在资源管理器中定位选中的源文件。每项的「打开输出目录」可定位最近生成的完整结果或保留片段。「重置已完成」把已结束的项恢复为待处理，保留已有输出。
+
+转码中点击「取消」后，工作台会停止处理新帧，等待编码器写完已收到的帧和对应音轨，再封装视频。出现「已取消 · 已保留片段」后即可播放。即使勾选「覆盖上次输出」，取消时也会另存片段，保留上次成功的文件。尚无可编码的帧时（例如软件两遍编码还在准备缓存或分析第一遍）不会生成片段。关窗时也会等待收尾完成。
 
 窗口和 EXE 图标已统一为适合小尺寸的双色扁平图标，矢量源与生成工具见 `src/Dlss5Demo.App/Assets/dlss5-video-enc.svg` 与 `tools\generate-icon.py`（MSIX 资产由 `tools\generate-msix-assets.py` 生成，需要 Pillow）。
 
@@ -270,6 +272,9 @@ dotnet run --project tests/Dlss5Demo.Tests -c Release -- --compare-video "原片
 # 分阶段性能与真实管线回归（输入至少 12 帧）
 $env:DLSS5_PROFILE = '1'
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --pipeline "小素材.mp4"
+
+# 合成带音轨的 MP4，验证取消、片段解码和重跑（PATH 中需要 ffmpeg 和 ffprobe）
+dotnet run --project tests/Dlss5Demo.Tests -c Release -- --cancel-output
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --vsr-transport "小素材.mp4"
 dotnet run --project tests/Dlss5Demo.Tests -c Release -- --nr-switch "小素材.mp4"
 # NR 独立测速
