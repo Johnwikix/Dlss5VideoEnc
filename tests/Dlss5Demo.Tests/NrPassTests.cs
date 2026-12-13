@@ -14,6 +14,7 @@ internal static class NrPassTests
         var legacy = JsonSerializer.Deserialize("""{"DlssNrPreset":2,"DlssIntensity":5}""",
             AppSettingsContext.Default.AppSettings)!;
         legacy.UpgradeNrPresetDefault();
+        Require(legacy.DlssIntensity == 5 && legacy.NrSecondPass.Intensity == 1, "Legacy NR intensity changed.");
         Require(!legacy.EnableNrSecondPass && legacy.NrWeightsB.Length == 0 && legacy.NrOutputGain == 1 &&
             legacy.DlssNrPreset == 2, "Legacy settings enabled extra work.");
         var options = new DlssNrOptions();
@@ -28,19 +29,22 @@ internal static class NrPassTests
             LocalStructure: 1.2f, SkinStructure: .8f, Style: 2, UseAutoMask: true, SecondPass: null },
             "First pass arguments changed.");
         foreach (var (key, value) in new[] { ("--nr-pass2", "auto"), ("--nr-pass2-style", "3"),
-            ("--nr-pass2-intensity", "1.1"), ("--nr-pass2-mask", "true"), ("--nr-weights-b", "--nr-gain") })
+            ("--nr-pass2-intensity", "5.1"), ("--nr-pass2-mask", "true"), ("--nr-weights-b", "--nr-gain") })
         {
             try { NrArguments.TryApply(key, value, ref options); throw new Exception($"Accepted {key} {value}"); }
             catch (ArgumentException) { }
         }
+        NrArguments.TryApply("--nr-pass2-intensity", "5", ref options);
+        Require(DlssNrHost.NormalizeOptions(options).SecondPass?.Intensity == 5, "Second pass lost 5× intensity.");
+        NrArguments.TryApply("--nr-pass2-intensity", "1.1", ref options);
         NrArguments.TryApply("--nr-pass2-tone", "1.3", ref options);
         NrArguments.TryApply("--nr-pass2", "b", ref options);
         NrArguments.TryApply("--nr-pass2-mask", "1", ref options);
         NrArguments.TryApply("--nr-gain", "1.5", ref options);
         var file = Path.Combine(Path.GetTempPath(), "set.diff");
         NrArguments.TryApply("--nr-weights-b", file, ref options);
-        Require(options.SecondPass is { Preset: DlssNrPreset.Lightweight, LocalTone: 1.3f, UseAutoMask: true } &&
-            options.LocalTone == 1 && options.OutputGain == 1.5f, "Independent pass options lost.");
+        Require(options.SecondPass is { Preset: DlssNrPreset.Lightweight, Intensity: 1.1f, LocalTone: 1.3f, UseAutoMask: true } &&
+            options.Intensity == 5 && options.LocalTone == 1 && options.OutputGain == 1.5f, "Independent pass options lost.");
         var settings = new AppSettings { EnableNrSecondPass = true, NrSecondPass = options.SecondPass!,
             NrWeightsB = options.WeightsB, NrOutputGain = options.OutputGain };
         var saved = JsonSerializer.Serialize(settings, AppSettingsContext.Default.AppSettings);

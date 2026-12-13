@@ -72,7 +72,7 @@ NVDEC 部分参考 `little-fancy-tool-ava` 的混合处理方式，保留 NR / V
 - ⚡ **CUDA GPU 时序处理**：SDR 和 HDR 开启光流时，灰度转换、运动矢量展开、置信度过滤和修正量累积默认在 CUDA 执行，NVOFA 负责估计光流。NR 与 CUDA 共享 RGBA8 或 RGBA16F 帧，运动场和历史平面留在显存。兼容的解码、超分和编码接口仍传递主机帧。关闭光流、宿主过旧或显存互操作不可用时走兼容路径，也可用 `--gpu-temporal 0` 做同配置对照
 - HDR 同时启用精细光流和连续历史时，显存足够则重叠执行下一帧的光流准备和当前帧的 NR 及历史累积。两段各自按源帧顺序运行。`--nr-queue 0` 可用同配置对照串行显存路径
 - 🎛️ **独立开关**：界面「光流运动矢量」「NR 连续历史」默认勾选并随设置保存；关闭光流保留静态区域累积，关闭连续历史则每帧重置 NR 并停止修正量累积。Core 分别用 `MotionGuidance`、`ContinuousHistory`、`TemporalStabilization` 控制；「精细光流匹配」（`FineMotion` / `--fine-motion 1`）可请求更细网格，默认关闭，不支持时自动回退。对照零运动引导路径用 `--temporal 0 --motion-guidance 0`
-- 📐 **NR 强度** 在工作台可设为 0–1×，旧设置高于 1× 时滑块回到 1×。局部色调、局部结构、皮肤结构仍为 0–5×，CLI 第一遍的 `--intensity` 保留 0–5× 兼容范围。需要更明显的变化可调「输出增强」或启用第二遍
+- 📐 **NR 模型强度** 第一遍和第二遍均可独立设置为 0–5×，默认 1×，工作台滑块步长为 0.1×。局部色调、局部结构和皮肤结构仍为 0–5×。模型强度超过 1× 后画面可能不再变化，需要放大处理效果时可单独调节「输出增强」（0–2×）
 - 🔍 **降级与边界**：光流接口不可用或不支持输入尺寸时自动改用静态区域累积，可在日志确认实际路径；该处理增加转码耗时，可降低闪烁，但错误光流和无真实深度的场景仍可能有残余伪影
 
 思路参考 [Magpie 的时序稳定实现](https://github.com/SAOG0721/Magpie/blob/experimental/src/Magpie.Core/DLSSNRTemporal.cpp)，修复与实现记录见 [NR 时序修复](docs/DLSSNR_TEMPORAL_FIX.md)、[GPU 时序报告](docs/GPU_TEMPORAL_2026-10-25.md) 与 [强度与光流修复记录](docs/NR_STRENGTH_AND_MOTION.md)。
@@ -111,7 +111,7 @@ SDR 源选择「强制 HDR10 / PQ」后使用 NVIDIA 驱动 RTX Video HDR 做真
 - **第二遍** 可选关闭、A 或 B。第二遍处理同一帧第一遍的输出，两遍使用独立的 NGX 历史，切镜时一同重置。第二遍可单独设置风格、模型强度、色调、结构、皮肤结构和自动掩码，会增加耗时和显存占用。
 - **输出增强** 在两遍结束后、视频时序稳定前，按原始 NR 输入与最终结果的差值在 GPU 上调整。0× 保留 NR 输入，1× 保留模型结果，1–2× 放大变化并限制额外增量。过强可能加重边缘光晕或色偏，建议先试 1.2×。
 
-CLI 和应用 `--autorun` 共用 `--nr-weights-b`、`--nr-gain 0..2`、`--nr-pass2 off|a|b`。第二遍参数包括 `--nr-pass2-style 0|1|2`、`--nr-pass2-intensity 0..1`、`--nr-pass2-tone`、`--nr-pass2-structure`、`--nr-pass2-skin`（各 0–5）和 `--nr-pass2-mask 0|1`。单独指定第二遍参数会启用 B。仅试 StrongB 时选 `--nr-preset b` 并省略第二遍参数。
+CLI 和应用 `--autorun` 共用 `--intensity 0..5`（第一遍）、`--nr-weights-b`、`--nr-gain 0..2`、`--nr-pass2 off|a|b`。第二遍参数包括 `--nr-pass2-style 0|1|2`、`--nr-pass2-intensity 0..5`、`--nr-pass2-tone`、`--nr-pass2-structure`、`--nr-pass2-skin`（各 0–5）和 `--nr-pass2-mask 0|1`。单独指定第二遍参数会启用 B。仅试 StrongB 时选 `--nr-preset b` 并省略第二遍参数。
 
 ```powershell
 dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 --output nr.mp4 --nr-preset a --nr-pass2 b --nr-pass2-intensity 0.6 --nr-weights-b "mods/nr_weights/StrongB-FF7R-1250/WEIGHTS_CC_SMALL_FP8.B363EDC9.diff" --nr-gain 1.2

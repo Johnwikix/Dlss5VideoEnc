@@ -78,7 +78,7 @@ public sealed record NrPassOptions
         Preset = Preset is DlssNrPreset.Legacy or DlssNrPreset.Lightweight ? Preset :
             throw new ArgumentException("第二遍 NR 请选择 A 或 B。"),
         Style = Math.Clamp(Style, 0, 2),
-        Intensity = Math.Min(1, DlssNrHost.NormalizeStrength(Intensity, 1)),
+        Intensity = DlssNrHost.NormalizeStrength(Intensity, 1),
         LocalTone = DlssNrHost.NormalizeStrength(LocalTone, 1),
         LocalStructure = DlssNrHost.NormalizeStrength(LocalStructure, 1),
         SkinStructure = DlssNrHost.NormalizeStrength(SkinStructure, .5f),
@@ -96,7 +96,7 @@ public static class NrArguments
         float Strength() => float.TryParse(Arg(), NumberStyles.Float, CultureInfo.InvariantCulture, out var n)
             || float.TryParse(Arg(), NumberStyles.Float, CultureInfo.CurrentCulture, out n) ? n :
             throw new ArgumentException($"{key} 请输入数值。");
-        float Number(float max) => float.TryParse(Arg(), NumberStyles.Float, CultureInfo.InvariantCulture,
+        float Number(double max) => float.TryParse(Arg(), NumberStyles.Float, CultureInfo.InvariantCulture,
             out var n) && float.IsFinite(n) && n >= 0 && n <= max ? n :
             throw new ArgumentException($"{key} 请输入 0 到 {max} 之间的数值。");
         switch (key)
@@ -130,10 +130,10 @@ public static class NrArguments
                 pass = pass with { Style = Arg() switch { "0" => 0, "1" => 1, "2" => 2,
                     _ => throw new ArgumentException("第二遍风格只能为 0、1 或 2。") } };
                 break;
-            case "--nr-pass2-intensity": pass = pass with { Intensity = Number(1) }; break;
-            case "--nr-pass2-tone": pass = pass with { LocalTone = Number(5) }; break;
-            case "--nr-pass2-structure": pass = pass with { LocalStructure = Number(5) }; break;
-            case "--nr-pass2-skin": pass = pass with { SkinStructure = Number(5) }; break;
+            case "--nr-pass2-intensity": pass = pass with { Intensity = Number(DlssNrOptions.MaximumStrength) }; break;
+            case "--nr-pass2-tone": pass = pass with { LocalTone = Number(DlssNrOptions.MaximumStrength) }; break;
+            case "--nr-pass2-structure": pass = pass with { LocalStructure = Number(DlssNrOptions.MaximumStrength) }; break;
+            case "--nr-pass2-skin": pass = pass with { SkinStructure = Number(DlssNrOptions.MaximumStrength) }; break;
             case "--nr-pass2-mask":
                 pass = pass with { UseAutoMask = Arg() switch { "0" => false, "1" => true,
                     _ => throw new ArgumentException("第二遍自动掩码只能为 0 或 1。") } };

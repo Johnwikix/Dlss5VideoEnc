@@ -178,7 +178,8 @@
                                                    FontWeight="SemiBold"
                                                    Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
                                     </Grid>
-                                    <Slider x:Name="IntensitySlider" Minimum="0" Maximum="1" Value="1"
+                                    <Slider x:Name="IntensitySlider" Minimum="0"
+                                            Maximum="{x:Static core:DlssNrOptions.MaximumStrength}" Value="1"
                                             AutomationProperties.Name="第一遍模型强度"
                                             TickFrequency="0.1" IsSnapToTickEnabled="True" />
                                 </StackPanel>
@@ -237,7 +238,8 @@
                                     </ComboBox>
                                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
                                         <TextBlock Text="模型强度" VerticalAlignment="Center" />
-                                        <Slider Grid.Column="1" x:Name="SecondIntensitySlider" Minimum="0" Maximum="1" Value="1.0"
+                                        <Slider Grid.Column="1" x:Name="SecondIntensitySlider" Minimum="0"
+                                                Maximum="{x:Static core:DlssNrOptions.MaximumStrength}" Value="1.0"
                                                 TickFrequency="0.1" IsSnapToTickEnabled="True" AutomationProperties.Name="第二遍模型强度" />
                                         <TextBlock Grid.Column="2" x:Name="SecondIntensityValue" Text="1.0×" VerticalAlignment="Center" />
                                     </Grid>
