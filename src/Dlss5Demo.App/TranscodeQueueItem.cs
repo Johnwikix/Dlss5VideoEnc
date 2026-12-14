@@ -51,6 +51,15 @@ internal sealed class QueueItem : INotifyPropertyChanged
     public string StatusText { get; private set; } = "等待中";
 
     /// <summary>探测规格一行摘要，详情卡的 InfoText 直接显示。</summary>
+    public string OutputDetail { get; private set; } = "";
+
+    public void SetOutputDetail(VideoInfo output)
+    {
+        var level = output.Level > 0 ? $" L{EncoderConstraints.LevelName(output.Level)}" : "";
+        var tier = output.Tier != HevcTier.Auto ? $" · {output.Tier} Tier" : "";
+        OutputDetail = $"{output.Codec} {output.ProfileName}{level}{tier} · {output.Width}×{output.Height} · {output.Fps:0.###} fps · {output.PixelFormat}";
+    }
+
     public string Detail { get; private set; } = "正在探测…";
 
     public IBrush StatusBrush => State switch
@@ -105,6 +114,7 @@ internal sealed class QueueItem : INotifyPropertyChanged
 
     public void SetDone(TranscodeResult result, bool interpolated, int multiplier)
     {
+        OutputDetail = "";
         LatestOutput = result.OutputPath;
         RevealPath = result.OutputPath;
         Raise(nameof(LatestOutput), nameof(RevealPath), nameof(CanOpenOutput));

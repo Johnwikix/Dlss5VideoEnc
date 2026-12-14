@@ -6,7 +6,7 @@ namespace Dlss5Demo.Core;
 
 public static partial class DlssVideoPipeline
 {
-    private static bool CanEncodeRifeOnGpu(TranscodeOptions options) => options.UseGpuFramePipeline
+    private static bool CanEncodeRifeOnGpu(TranscodeOptions options) => options.UseGpuFramePipeline && !options.Video.HasEncoderConstraints
         && options.EnableInterpolation && options.InterpolationBackend == FrameInterpolationBackend.Rife
         && options.VideoEncoder is "hevc_nvenc" or "h264_nvenc" or "av1_nvenc"
         && !options.Video.TwoPassEnabled && options.Video.Container != VideoContainer.Gif

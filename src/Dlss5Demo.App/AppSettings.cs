@@ -50,6 +50,14 @@ public sealed class AppSettings
     public int CodecIndex { get; set; } = 1;
     public int HardwareIndex { get; set; } = 1;
     public int DecodeModeIndex { get; set; }
+    public Core.CodecProfile Profile { get; set; }
+    public int Level { get; set; }
+    public Core.HevcTier Tier { get; set; }
+    public int GopSize { get; set; }
+    public int BFrames { get; set; } = -1;
+    public int ScaleWidth { get; set; } = 1920;
+    public int ScaleHeight { get; set; } = 1080;
+    public int VsrQuality { get; set; } = 4;
     public int EncoderPresetIndex { get; set; } = 2;
     public int AudioIndex { get; set; }
     public int AudioTrack { get; set; }

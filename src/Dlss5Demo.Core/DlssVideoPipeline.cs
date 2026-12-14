@@ -139,9 +139,37 @@ public static partial class DlssVideoPipeline
 
         if (options.MaxFrames is <= 0) throw new ArgumentOutOfRangeException(nameof(options.MaxFrames));
         options = NormalizeHdrOptions(options);
+        EncoderConstraints.Validate(options.Video);
+        // Claim the destination before asynchronous probing gives another writer a chance to create it.
+        using var outputOwnership = OutputFileNames.Reserve(outputPath);
+        outputPath = outputOwnership.Path;
+        try
+        {
+            var result = await RunReservedAsync(inputPath, outputPath, options, progress, cancellationToken).ConfigureAwait(false);
+            if (cancellationToken.IsCancellationRequested)
+                throw new TranscodeCanceledException(outputPath, cancellationToken);
+            return result;
+        }
+        catch (Exception error) when (error is not TranscodeCanceledException)
+        {
+            // No finalized clip was reported. Remove only our own reservation.
+            outputOwnership.Dispose();
+            try { File.Delete(outputPath); }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+            { PipelineLog.Info($"无法清理未完成的输出 {outputPath}：{cleanup.Message}"); }
+            throw;
+        }
+    }
+
+    private static async Task<TranscodeResult> RunReservedAsync(
+        string inputPath, string outputPath, TranscodeOptions options,
+        IProgress<TranscodeProgress>? progress, CancellationToken cancellationToken)
+    {
         var video = await Task.Run(() => MediaProbe.Probe(inputPath), cancellationToken).ConfigureAwait(false);
         ValidateDecodeOptions(options, video);
         ValidateDriverHdrOutput(options, video);
+        if (video.IsHdr && options.Video is { PreserveHdr: true, VideoCodec: VideoCodec.H265, Profile: CodecProfile.Main })
+            throw new ArgumentException("保留 HDR 需要 HEVC Main 10 或自动 Profile，也可选择输出 SDR。");
         if (options.EnableInterpolation && video.FrameCount == 0
             && await VulkanFrameInterpolation.IsSingleFrameAsync(inputPath, cancellationToken).ConfigureAwait(false))
             video = video with { FrameCount = 1 };
@@ -177,27 +205,10 @@ public static partial class DlssVideoPipeline
 
         using var vulkan = options.EnableInterpolation && options.InterpolationBackend == FrameInterpolationBackend.NvidiaOpticalFlow
             ? new VulkanInterpolationSession(plan.ProcessWidth, plan.ProcessHeight, plan.Hdr, video, options.InterpolationMultiplier, options.UseLinearVulkanImages) : null;
-        using var outputOwnership = OutputFileNames.Reserve(outputPath);
-        outputPath = outputOwnership.Path;
-        try
-        {
-            var result = direct
-                ? await Task.Run(() => RunDirect(inputPath, outputPath, options, video, progress, cancellationToken), cancellationToken).ConfigureAwait(false)
-                : await EncodeVideoAsync(inputPath, outputPath, options, video, plan, progress,
+        return direct
+            ? await Task.Run(() => RunDirect(inputPath, outputPath, options, video, progress, cancellationToken), cancellationToken).ConfigureAwait(false)
+            : await EncodeVideoAsync(inputPath, outputPath, options, video, plan, progress,
                 cancellationToken, rife, vulkan, hdrMapper).ConfigureAwait(false);
-            if (cancellationToken.IsCancellationRequested)
-                throw new TranscodeCanceledException(outputPath, cancellationToken);
-            return result;
-        }
-        catch (Exception error) when (error is not TranscodeCanceledException)
-        {
-            // No finalized clip was reported. Remove only our own reservation.
-            outputOwnership.Dispose();
-            try { File.Delete(outputPath); }
-            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
-            { PipelineLog.Info($"无法清理未完成的输出 {outputPath}：{cleanup.Message}"); }
-            throw;
-        }
     }
 
     private static async Task<TranscodeResult> EncodeVideoAsync(string inputPath, string outputPath,
@@ -353,7 +364,7 @@ public static partial class DlssVideoPipeline
     private static VsrEncoderConfiguration? CreateGpuEncoderConfiguration(TranscodeOptions options, ProcessingPlan plan, VideoInfo video)
     {
         var profile = options.Video;
-        if (!options.UseGpuVsrEncoding || options.EnableInterpolation || !plan.NrFirst || profile.TwoPassEnabled || plan.Hdr
+        if (profile.HasEncoderConstraints || !options.UseGpuVsrEncoding || options.EnableInterpolation || !plan.NrFirst || profile.TwoPassEnabled || plan.Hdr
             || options.VideoEncoder is not ("hevc_nvenc" or "h264_nvenc" or "av1_nvenc")
             || profile.ForceHdr
             || profile.CropEnabled || profile.ScaleMode != ScaleMode.None || profile.Deinterlace != DeinterlaceMode.None
@@ -872,7 +883,10 @@ public static partial class DlssVideoPipeline
             });
         }
         if (!interpolate && o.Container != VideoContainer.Gif && o.FpsMode != FpsMode.SameAsSource && o.FpsValue > 0)
-            filters.Add($"fps={o.FpsValue.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture)}");
+        {
+            var rate = FFmpeg.AutoGen.ffmpeg.av_d2q(o.FpsValue, 1_001_000);
+            filters.Add($"fps={rate.num}/{rate.den}");
+        }
         if (o.Container == VideoContainer.Gif)
         {
             if (!interpolate) filters.Add($"fps={Math.Clamp(o.GifFps, 1, 30)}");

@@ -6,6 +6,9 @@ namespace Dlss5Demo.Core;
 public sealed record VideoInfo
 {
     public required string Codec { get; init; }
+    public string ProfileName { get; init; } = "";
+    public int Level { get; init; }
+    public HevcTier Tier { get; init; }
     public required int Width { get; init; }
     public required int Height { get; init; }
     public required string PixelFormat { get; init; }
@@ -98,6 +101,18 @@ public static unsafe class MediaProbe
             return new VideoInfo
             {
                 Codec = ffmpeg.avcodec_get_name(par->codec_id) ?? "",
+                ProfileName = ffmpeg.avcodec_profile_name(par->codec_id, par->profile) ?? "",
+                Level = par->level <= 0 ? 0 : par->codec_id switch
+                {
+                    AVCodecID.AV_CODEC_ID_H264 => par->level,
+                    AVCodecID.AV_CODEC_ID_HEVC => par->level / 3,
+                    _ => 0,
+                },
+                // The HEVCDecoderConfigurationRecord carries general_tier_flag in byte 1.
+                Tier = par->codec_id == AVCodecID.AV_CODEC_ID_HEVC && par->extradata_size >= 23
+                    && par->extradata != null && par->extradata[0] == 1
+                    ? (par->extradata[1] & 0x20) != 0 ? HevcTier.High : HevcTier.Main
+                    : HevcTier.Auto,
                 Width = par->width,
                 Height = par->height,
                 PixelFormat = par->format >= 0

@@ -30,6 +30,13 @@ public sealed record VideoTranscodeOptions
     public int AudioTrack { get; init; }
     public bool CopySubtitles { get; init; }
     public RateControlMode RateControl { get; init; } = RateControlMode.Quality;
+    public CodecProfile Profile { get; init; }
+    public int Level { get; init; }
+    public HevcTier Tier { get; init; }
+    public int GopSize { get; init; }
+    public int BFrames { get; init; } = -1;
+    internal bool HasEncoderConstraints => Profile != CodecProfile.Auto || Level != 0 || Tier != HevcTier.Auto ||
+        GopSize != 0 || BFrames >= 0;
     public int Quality { get; init; } = 19;
     public int VideoBitrateKbps { get; init; } = 8000;
     public int AudioBitrateKbps { get; init; } = 192;

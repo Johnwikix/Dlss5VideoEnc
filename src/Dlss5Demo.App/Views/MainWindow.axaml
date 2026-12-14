@@ -21,7 +21,7 @@
         </Grid>
 
         <ui:FANavigationView Grid.Row="1" x:Name="Nav"
-                             PaneDisplayMode="Left"
+                             PaneDisplayMode="LeftCompact" IsPaneOpen="False"
                              OpenPaneLength="200"
                              CompactPaneLength="48"
                              IsBackButtonVisible="False"

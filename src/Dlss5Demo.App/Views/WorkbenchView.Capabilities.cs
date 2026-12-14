@@ -106,6 +106,8 @@ public partial class WorkbenchView
             VideoBitrateBox.IsEnabled = !gif && RateControlBox.SelectedIndex == 1;
             RateControlBox.IsEnabled = !gif;
             var codec = gif ? VideoCodec.Gif : (VideoCodec)CodecBox.SelectedIndex;
+            QualityPanel.IsVisible = RateControlBox.SelectedIndex == 0;
+            BitratePanel.IsVisible = !QualityPanel.IsVisible;
             bool hardware = false;
             foreach (var backend in Enum.GetValues<HardwareBackend>())
             {
@@ -116,15 +118,17 @@ public partial class WorkbenchView
             if (!caps.CanEncode(codec, (HardwareBackend)HardwareBox.SelectedIndex))
                 HardwareBox.SelectedIndex = 0;
             HardwareBox.IsEnabled = hardware;
+            UpdateConstraintControls(caps, codec);
             bool rife = InterpolationEnabled && InterpolationBackendBox.SelectedIndex > 0;
             bool forceHdr = caps.DriverHdr && !rife &&
+                !(codec == VideoCodec.H265 && ProfileBox.SelectedIndex == (int)CodecProfile.Main) &&
                 caps.CanEncode(codec, (HardwareBackend)HardwareBox.SelectedIndex, tenBit: true);
             SetChoice(HdrBox, 1, forceHdr);
             if (!forceHdr && HdrBox.SelectedIndex == 1) HdrBox.SelectedIndex = 0;
             HdrBox.IsEnabled = !gif;
             TwoPassBox.IsEnabled = HardwareBox.SelectedIndex == 0 && RateControlBox.SelectedIndex == 1 &&
                 codec is VideoCodec.H264 or VideoCodec.H265;
-            EncoderPresetBox.IsEnabled = !gif && HardwareBox.SelectedIndex is 0 or 1;
+            EncoderPresetBox.IsEnabled = !gif && codec != VideoCodec.Mpeg4 && HardwareBox.SelectedIndex is 0 or 1;
         }
         finally { _updatingAvailability = false; }
     }
@@ -137,8 +141,8 @@ public partial class WorkbenchView
         SetModule(NrModule, hardware);
         EnableNrBox.IsEnabled = available;
         AddButton.Content = available ? "添加视频/图片" : "添加视频";
-        QueueEmptyHint.Text = available ? "拖入视频或图片文件，或点击「添加视频/图片」建立队列 · 支持多选与批量拖放"
-            : "拖入视频文件，或点击「添加视频」建立队列 · 支持多选与批量拖放";
+        QueueEmptyHint.Text = available ? "将视频或图片拖到这里，或点击「添加视频/图片」"
+            : "将视频拖到这里，或点击「添加视频」";
         NrUnavailable.IsVisible = !available;
         NrUnavailable.Text = !hardware ? "DLSS NR 和图片增强需要 NVIDIA RTX 显卡及 NR 宿主。"
             : "缺少 NR 运行库，请选择有效版本或在设置页更改目录。";

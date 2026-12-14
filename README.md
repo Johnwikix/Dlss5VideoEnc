@@ -74,6 +74,15 @@ Windows ML 提供程序在后台继续检测，期间 RIFE 暂时置灰，其他
 
 工作台按显卡和编码器可用性选择后端。没有可用的 NVENC 时，默认转到 CPU，也可手选检测通过的 Intel QSV 或 AMD AMF。CLI 和应用的 `--autorun` 在未识别 RTX 或缺少 NR 宿主时默认使用软件解码、`libx265` 和关闭 NR。也可以在任意机器指定 `--cpu 1`，跳过显卡探测并禁用 GPU 增强。视频直转只需匹配的六个 FFmpeg 共享库，可通过 `DLSS5_RUNTIME_DIR` 指向该目录。图片增强仍需 RTX 和 NR。
 
+左侧导航默认收起，点击菜单按钮展开。工作台将设置分为视频、音频、画面、增强和 DLSS NR 五页。拖动队列与对照预览之间的分隔条调整高度，点击「运行日志」折叠或展开日志。画面页可等比限制宽高或只指定宽度或高度。视频页提供 23.976、29.97、59.94 等帧率，补帧时由倍数决定帧率。
+
+视频页的三个编码参数分别控制 Profile、Level 和 Tier。旧设置沿用自动值。选中已完成的队列项，可查看从输出文件回读的实际编码规格、分辨率和帧率。CLI 与 `--autorun` 也可使用以下参数，例如 `--encoder libx265 --profile main10 --level 4.1 --tier high --gop 60 --bframes 2`。
+
+- `--profile` 可选 `auto`、H.264 的 `baseline/main/high` 或 HEVC 的 `main/main10`。HEVC Main 为 8 位，保留 HDR 请用自动或 Main 10。Main 10 也能输出 10 位 SDR。HEVC Main 10 直转 HDR10 保留首帧中的母版显示与内容亮度静态元数据。
+- `--level` 可选 `auto` 或相应标准在 3.0–6.2 之间的级别。输出尺寸或帧率超限会报错。HEVC 的 `--tier auto|main|high` 控制码率层级，选择 High 需明确指定不低于 4.0 的 Level。
+- `--gop` 为关键帧间隔上限（1–1000 帧），`--bframes` 为 AVC/HEVC 连续 B 帧上限（0–4，Baseline 禁用 B 帧），均可设为 `auto`。具体编码能力取决于设备和驱动。
+- 全自动时保留原有 GPU 快速路径。手动指定上述任一参数时，RTX Video 超分和 RIFE 仍可使用，帧经主机内存交给所选编码器（包括 NVENC），可能降低吞吐量。
+
 ```powershell
 # 保留所有音轨、语言和内嵌字幕，视频按源时间戳输出
 dotnet run --project src/Dlss5Demo.Cli -c Release -- in.mkv --cpu 1 --encoder libx265 --quality 21 --audio-track all --subtitles 1 --output archive.mkv

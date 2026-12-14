@@ -92,6 +92,8 @@ public static unsafe partial class DlssVideoPipeline
     {
         var encoder = EncoderName(options);
         if (encoder == "gif") return "pal8";
+        if (options.Video.VideoCodec == VideoCodec.H265 && options.Video.Profile != CodecProfile.Auto)
+            return options.Video.Profile == CodecProfile.Main10 ? HdrEncoderFormat(encoder) : SdrEncoderFormat(encoder);
         // The mapper consumes SDR, so hdr alone misses its 10-bit output.
         if ((hdr || mappedHdr) && options.Video.VideoCodec is VideoCodec.H265 or VideoCodec.Av1 or VideoCodec.Vp9)
             return HdrEncoderFormat(encoder);
@@ -244,12 +246,56 @@ public static unsafe partial class DlssVideoPipeline
                 encoder->color_range = ColorRangeFromName(outputVideo.ColorRange);
         }
 
+        if (profile.HasEncoderConstraints)
+        {
+            EncoderConstraints.CheckDimensions(profile, encoder->width, encoder->height, ffmpeg.av_q2d(frameRate));
+            SetEncoderConstraints(encoder, name, profile);
+        }
+
         if (pass is 1 or 2)
         {
             encoder->flags |= pass == 1 ? ffmpeg.AV_CODEC_FLAG_PASS1 : ffmpeg.AV_CODEC_FLAG_PASS2;
             if (passLog == null || !TrySetOpt(encoder->priv_data, name == "libx265" ? "x265-stats" : "stats", passLog))
                 throw new NotSupportedException($"无法设置 {name} 两遍编码统计文件。");
         }
+    }
+
+    private static void SetEncoderConstraints(AVCodecContext* encoder, string name, VideoTranscodeOptions o)
+    {
+        void Set(string key, string value) =>
+            NativeVideo.Check(ffmpeg.av_opt_set(encoder->priv_data, key, value, 0), $"{name} 不支持 {key}={value}");
+
+        if (o.GopSize > 0) encoder->gop_size = o.GopSize;
+        if (o.BFrames >= 0 || o.Profile == CodecProfile.Baseline)
+            encoder->max_b_frames = Math.Max(0, o.BFrames);
+        if (o.Profile != CodecProfile.Auto)
+        {
+            Set("profile", name == "h264_amf" && o.Profile == CodecProfile.Baseline
+                ? "constrained_baseline" : o.Profile.ToString().ToLowerInvariant());
+            // x264 treats profile as a ceiling. Enable the defining coding tool
+            // even with a speed preset that would otherwise signal a lower profile.
+            if (name == "libx264" && o.Profile == CodecProfile.High) Set("8x8dct", "1");
+            if (name == "libx264" && o.Profile == CodecProfile.Main) Set("coder", "1");
+        }
+        if (name == "libx265")
+        {
+            var parameters = new List<string>();
+            if (o.Level > 0) parameters.Add("level-idc=" + EncoderConstraints.LevelName(o.Level));
+            if (o.Tier != HevcTier.Auto) parameters.Add("high-tier=" + (o.Tier == HevcTier.High ? "1" : "0"));
+            if (parameters.Count != 0) Set("x265-params", string.Join(':', parameters));
+        }
+        else
+        {
+            if (o.Level > 0)
+            {
+                if (name.EndsWith("_qsv", StringComparison.Ordinal))
+                    encoder->level = o.VideoCodec == VideoCodec.H265 ? o.Level * 3 : o.Level;
+                else Set("level", EncoderConstraints.LevelName(o.Level));
+            }
+            if (o.Tier != HevcTier.Auto)
+                Set(name == "hevc_amf" ? "profile_tier" : "tier", o.Tier.ToString().ToLowerInvariant());
+        }
+        PipelineLog.Info($"编码限制：{name} · Profile {o.Profile} · Level {(o.Level == 0 ? "Auto" : EncoderConstraints.LevelName(o.Level))} · Tier {o.Tier} · GOP {o.GopSize} · B {o.BFrames}");
     }
 
     private static AVFormatContext* CreateOutputFormat(string outputPath, VideoTranscodeOptions profile, int pass)
@@ -396,7 +442,20 @@ public static unsafe partial class DlssVideoPipeline
                         && options.Video.Container != VideoContainer.Avi)
                         _codec->time_base = sourceTimeBase;
                     _codec->flags |= ffmpeg.AV_CODEC_FLAG_FRAME_DURATION;
-                    if (video.IsHdr && !hdr)
+                    if (video.IsHdr && hdr)
+                    {
+                        // Some sources signal static HDR metadata only in the first decoded SEI.
+                        // Reference it before opening the encoder, which owns its copy until close.
+                        for (int i = 0; i < native->nb_side_data; i++)
+                        {
+                            var data = native->side_data[i];
+                            if (data->type is AVFrameSideDataType.AV_FRAME_DATA_MASTERING_DISPLAY_METADATA
+                                or AVFrameSideDataType.AV_FRAME_DATA_CONTENT_LIGHT_LEVEL)
+                                NativeVideo.Check(ffmpeg.av_frame_side_data_clone(&_codec->decoded_side_data,
+                                    &_codec->nb_decoded_side_data, data, 0), "复制 HDR10 静态元数据");
+                        }
+                    }
+                    else if (video.IsHdr)
                     {
                         _codec->color_primaries = AVColorPrimaries.AVCOL_PRI_BT709;
                         _codec->color_trc = AVColorTransferCharacteristic.AVCOL_TRC_BT709;
@@ -445,7 +504,7 @@ public static unsafe partial class DlssVideoPipeline
             if (profile.Container == VideoContainer.Gif)
                 return new() { num = Math.Clamp(profile.GifFps, 1, 30), den = 1 };
             if (!options.EnableInterpolation && profile.FpsMode != FpsMode.SameAsSource && profile.FpsValue > 0)
-                return ffmpeg.av_d2q(profile.FpsValue, 4096);
+                return ffmpeg.av_d2q(profile.FpsValue, 1_001_000);
             return sourceRate;
         }
 

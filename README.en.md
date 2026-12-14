@@ -74,6 +74,15 @@ RIFE stays disabled during the background Windows ML provider check. Other featu
 
 The workbench falls back to software when the default NVENC encoder is unavailable. You can also select a detected Intel QSV or AMD AMF encoder. Without a recognized RTX adapter or the NR host, the CLI and desktop `--autorun` default to software decoding, `libx265` and NR off. Use `--cpu 1` on any machine to skip GPU detection and disable GPU enhancements. Direct video transcoding needs only the six matching FFmpeg shared libraries. Set `DLSS5_RUNTIME_DIR` to their directory. Still image enhancement requires RTX and NR.
 
+The navigation pane starts collapsed. Use the menu button to expand it. The workbench groups settings into Video, Audio, Picture, Enhancement and DLSS NR tabs. Drag the divider between the queue and comparison preview to resize them, or toggle the log below the preview. Picture settings can fit an aspect-preserving bounding box or specify one dimension. Video settings include 23.976, 29.97 and 59.94 fps. Interpolation sets the frame rate from its multiplier.
+
+The Video tab has separate Profile, Level and Tier selectors. Existing settings default to automatic selection. Select a completed queue item to compare the source with the actual encoding profile, resolution and frame rate read from the output file. Both CLI and `--autorun` accept options such as `--encoder libx265 --profile main10 --level 4.1 --tier high --gop 60 --bframes 2`.
+
+- `--profile` accepts `auto`, H.264 `baseline/main/high` or HEVC `main/main10`. HEVC Main is 8-bit. Choose Auto or Main 10 to preserve HDR. Main 10 also supports 10-bit SDR output. Direct HEVC Main 10 HDR10 exports preserve mastering display and content light metadata from the first frame.
+- `--level` accepts `auto` or codec-specific levels from 3.0 to 6.2. Excessive output dimensions or frame rates produce an error. HEVC `--tier auto|main|high` selects the bitrate tier. High requires an explicit level of 4.0 or higher.
+- `--gop` limits keyframe spacing (1–1000 frames). `--bframes` limits consecutive AVC/HEVC B-frames (0–4, disabled for Baseline). Both accept `auto`. Hardware support depends on the device and driver.
+- Automatic settings retain the existing GPU fast paths. Explicit constraints keep RTX Video super resolution and RIFE available and transfer frames through host memory to the selected encoder, including NVENC. This can reduce throughput.
+
 ```powershell
 # Keep all audio tracks, language tags, embedded subtitles and source frame timing
 dotnet run --project src/Dlss5Demo.Cli -c Release -- in.mkv --cpu 1 --encoder libx265 --quality 21 --audio-track all --subtitles 1 --output archive.mkv

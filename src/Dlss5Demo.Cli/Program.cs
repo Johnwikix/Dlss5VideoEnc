@@ -95,6 +95,7 @@ static async Task<int> RunAsync(string[] args)
     {
         Console.WriteLine("用法: Dlss5TestCli <输入文件|目录>... [--output 输出(单输入)] [--output-dir 输出目录] [flags]");
         Console.WriteLine("纯 CPU: --cpu 1 --encoder libx264 --quality 19 --preset p5 --container mkv --fit 1920x1080 --fps 30");
+        Console.WriteLine("编码约束: --profile auto|baseline|main|high|main10 --level 4.1 --tier auto|main|high --gop 120 --bframes 3");
         Console.WriteLine("码率: --bitrate 4000 --two-pass 1 · 音轨: --audio-track default|all|序号 --audio copy|aac|mp3|opus|vorbis|flac|ac3|none --audio-bitrate 192 --gain 0 --subtitles 1");
         Console.WriteLine("NR 模型: --nr-preset auto|a|b（默认 a；a=310.8 旧模型，b=310.9.16 轻量模型）");
         Console.WriteLine("NR 输出增强 --nr-gain 0..2 · 自定义 B 权重 --nr-weights-b 文件.diff");

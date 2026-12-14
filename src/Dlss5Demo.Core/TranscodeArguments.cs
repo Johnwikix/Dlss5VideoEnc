@@ -27,6 +27,17 @@ public sealed class TranscodeArguments
             case "--cpu": _cpu = Number(0, 1) == 1; break;
             case "--encoder": _encoder = Arg(); break;
             case "--container": _container = Choice<VideoContainer>(); break;
+            case "--profile": _profile = _profile with { Profile = Choice<CodecProfile>() }; break;
+            case "--level":
+                if (Arg() == "auto") _profile = _profile with { Level = 0 };
+                else if (decimal.TryParse(Arg(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var level)
+                    && level is >= 3 and <= 6.2m && level * 10 == decimal.Truncate(level * 10))
+                    _profile = _profile with { Level = (int)(level * 10) };
+                else throw new ArgumentException("--level 需要 auto 或 4.1 等编码级别。");
+                break;
+            case "--tier": _profile = _profile with { Tier = Choice<HevcTier>() }; break;
+            case "--gop": _profile = _profile with { GopSize = Arg() == "auto" ? 0 : Number(1, 1000) }; break;
+            case "--bframes": _profile = _profile with { BFrames = Arg() == "auto" ? -1 : Number(0, 4) }; break;
             case "--quality": _profile = _profile with { Quality = Number(0, 51) }; break;
             case "--preset":
                 if (Arg() is not ("p1" or "p3" or "p5" or "p7")) throw new ArgumentException("--preset 可选 p1、p3、p5、p7。");
@@ -85,6 +96,7 @@ public sealed class TranscodeArguments
         if (TwoPass && (profile.HardwareBackend != HardwareBackend.Software || profile.VideoCodec is not (VideoCodec.H264 or VideoCodec.H265)))
             throw new ArgumentException("两遍编码需要 libx264 或 libx265。");
         if (_cpu || (!preferNvenc && decoder == VideoDecodeMode.Auto)) decoder = VideoDecodeMode.Software;
+        EncoderConstraints.Validate(profile);
         return (profile, useNr, decoder);
     }
 

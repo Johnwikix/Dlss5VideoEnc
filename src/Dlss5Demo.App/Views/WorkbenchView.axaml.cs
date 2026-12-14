@@ -69,7 +69,7 @@ public partial class WorkbenchView : UserControl
         _previewRenderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         _previewRenderTimer.Tick += RenderPreviewFrames;
         _previewRenderTimer.Start();
-        SizeChanged += (_, _) => LogBox.Height = Bounds.Height < 800 ? 70 : 110;
+        SizeChanged += (_, _) => LogBox.Height = Bounds.Height < 750 ? 58 : 96;
         NrRuntimeBox.SelectionChanged += (_, _) => UpdateProcessingOrderHint();
         MotionGuidanceBox.PropertyChanged += (_, change) =>
         {
@@ -79,6 +79,12 @@ public partial class WorkbenchView : UserControl
         InterpolationBackendBox.SelectionChanged += (_, _) => UpdateProcessingOrderHint();
         foreach (var box in new[] { CodecBox, ContainerBox, HardwareBox, RateControlBox, AudioBox, TrackModeBox })
             box.SelectionChanged += (_, _) => UpdateEncodingAvailability();
+        foreach (var box in new[] { ProfileBox, LevelBox, TierBox, BFramesBox })
+            box.SelectionChanged += (_, _) => UpdateEncodingAvailability();
+        GopBox.TextChanged += (_, _) => UpdateEncodingAvailability();
+        ScaleBox.SelectionChanged += (_, _) => UpdateScaleControls();
+        CropBox.IsCheckedChanged += (_, _) => UpdateScaleControls();
+        UpdateScaleControls();
         HdrBox.SelectionChanged += (_, _) => UpdateProcessingOrderHint();
         SuperResolutionBox.SelectionChanged += (_, _) => UpdateProcessingOrderHint();
         EnableInterpolationBox.PropertyChanged += (_, change) =>
@@ -189,6 +195,14 @@ public partial class WorkbenchView : UserControl
         target.CodecIndex = CodecBox.SelectedIndex;
         target.HardwareIndex = HardwareBox.SelectedIndex;
         target.DecodeModeIndex = DecodeModeBox.SelectedIndex;
+        target.Profile = (CodecProfile)Math.Max(0, ProfileBox.SelectedIndex);
+        target.Level = SelectedLevel;
+        target.Tier = (HevcTier)Math.Max(0, TierBox.SelectedIndex);
+        target.GopSize = Int(GopBox.Text);
+        target.BFrames = BFramesBox.SelectedIndex - 1;
+        target.ScaleWidth = Int(ScaleWidthBox.Text);
+        target.ScaleHeight = Int(ScaleHeightBox.Text);
+        target.VsrQuality = VsrQualityBox.SelectedIndex + 1;
         target.EncoderPresetIndex = EncoderPresetBox.SelectedIndex;
         target.AudioIndex = AudioBox.SelectedIndex;
         target.AudioTrack = SelectedAudioTrack;
@@ -245,6 +259,14 @@ public partial class WorkbenchView : UserControl
         Select(CodecBox, settings.CodecIndex);
         Select(HardwareBox, settings.HardwareIndex);
         Select(DecodeModeBox, settings.DecodeModeIndex);
+        Select(ProfileBox, Enum.IsDefined(settings.Profile) ? (int)settings.Profile : 0);
+        LoadLevels((VideoCodec)CodecBox.SelectedIndex, settings.Level);
+        Select(TierBox, Enum.IsDefined(settings.Tier) ? (int)settings.Tier : 0);
+        GopBox.Text = settings.GopSize is >= 1 and <= 1000 ? settings.GopSize.ToString(CultureInfo.InvariantCulture) : "";
+        Select(BFramesBox, settings.BFrames is >= 0 and <= 4 ? settings.BFrames + 1 : 0);
+        ScaleWidthBox.Text = settings.ScaleWidth.ToString(CultureInfo.InvariantCulture);
+        ScaleHeightBox.Text = settings.ScaleHeight.ToString(CultureInfo.InvariantCulture);
+        Select(VsrQualityBox, settings.VsrQuality - 1);
         Select(EncoderPresetBox, settings.EncoderPresetIndex);
         Select(AudioBox, settings.AudioIndex);
         Select(TrackModeBox, settings.AudioTrack switch { -1 => 1, > 0 => 2, _ => 0 });
@@ -514,11 +536,13 @@ public partial class WorkbenchView : UserControl
     {
         var item = QueueList.SelectedItem as QueueItem;
         OpenVideoFolderButton.IsEnabled = File.Exists(item?.InputPath);
-        InfoText.Text = item?.Detail ?? "从队列中选择一项查看详情。";
+        InfoText.Text = item == null ? "选择队列中的文件查看源信息" : "源 · " + item.Detail.Replace("\n", " · ");
+        OutputInfoText.IsVisible = !string.IsNullOrEmpty(item?.OutputDetail);
+        OutputInfoText.Text = "输出 · " + item?.OutputDetail;
         HdrSourceText.Text = item?.Video is { } video
             ? video.IsHdr
-                ? $"HDR 源 · {video.ColorPrimaries} / {video.ColorTransfer} / {video.ColorSpace} · 将保留色彩元数据"
-                : "SDR 源 · 输出会使用 SDR 色彩标记"
+                ? $"HDR · {video.ColorTransfer}"
+                : "SDR"
             : "";
     }
 
@@ -705,20 +729,28 @@ public partial class WorkbenchView : UserControl
         var audio = container == VideoContainer.Gif ? AudioCodec.None : (AudioCodec)Math.Clamp(AudioBox.SelectedIndex, 0, 7);
         var preset = EncoderPresetBox.SelectedIndex switch { 0 => "p1", 1 => "p3", 3 => "p7", _ => "p5" };
         var fpsMode = InterpolationEnabled || FpsBox.SelectedIndex == 0 ? FpsMode.SameAsSource : FpsMode.Fixed;
-        var fps = FpsBox.SelectedIndex switch { 1 => 24, 2 => 30, 3 => 60, _ => 30 };
-        var scale = ScaleBox.SelectedIndex switch { 1 => (ScaleMode.FitWithin, 1920, 1080), 2 => (ScaleMode.FitWithin, 2560, 1440), 3 => (ScaleMode.FitWithin, 3840, 2160), _ => (ScaleMode.None, 0, 0) };
+        var fps = FpsBox.SelectedIndex switch
+        {
+            1 => 24, 3 => 60, 4 => 24000d / 1001, 5 => 25, 6 => 30000d / 1001,
+            7 => 50, 8 => 60000d / 1001, 9 => 120, _ => 30,
+        };
+        var scale = OutputScale();
+        bool gif = container == VideoContainer.Gif;
         var denoise = (DenoiseMode)Math.Clamp(DenoiseBox.SelectedIndex, 0, 3);
         var gifDither = GifDitherBox.SelectedItem is ComboBoxItem gifItem ? gifItem.Tag?.ToString() ?? "bayer" : "bayer";
         return new VideoTranscodeOptions
         {
             Container = container, VideoCodec = codec, HardwareBackend = hardware, AudioCodec = audio,
+            Profile = gif ? CodecProfile.Auto : (CodecProfile)Math.Max(0, ProfileBox.SelectedIndex),
+            Level = gif ? 0 : SelectedLevel, Tier = gif ? HevcTier.Auto : (HevcTier)Math.Max(0, TierBox.SelectedIndex),
+            GopSize = gif ? 0 : Int(GopBox.Text), BFrames = gif ? -1 : BFramesBox.SelectedIndex - 1,
             AudioTrack = SelectedAudioTrack, CopySubtitles = CopySubtitlesBox.IsEnabled && CopySubtitlesBox.IsChecked == true,
             RateControl = RateControlBox.SelectedIndex == 1 ? RateControlMode.Bitrate : RateControlMode.Quality,
             Quality = (int)QualitySlider.Value, VideoBitrateKbps = Int(VideoBitrateBox.Text),
             AudioBitrateKbps = Math.Clamp(Int(AudioBitrateBox.Text), 32, 512), AudioGainDb = Double(AudioGainBox.Text),
             TwoPassEnabled = TwoPassBox.IsEnabled && TwoPassBox.IsChecked == true,
             EncoderPreset = preset, FpsMode = fpsMode, FpsValue = fps,
-            ScaleMode = scale.Item1, ScaleWidth = scale.Item2, ScaleHeight = scale.Item3, Denoise = denoise,
+            ScaleMode = scale.Mode, ScaleWidth = scale.Width, ScaleHeight = scale.Height, Denoise = denoise,
             Deinterlace = (DeinterlaceMode)Math.Clamp(DeinterlaceBox.SelectedIndex, 0, 2),
             CropEnabled = CropBox.IsChecked == true, CropTop = Int(CropTopBox.Text), CropBottom = Int(CropBottomBox.Text),
             CropLeft = Int(CropLeftBox.Text), CropRight = Int(CropRightBox.Text), PreserveHdr = HdrBox.SelectedIndex != 2,
@@ -735,6 +767,7 @@ public partial class WorkbenchView : UserControl
         UpdateNrAvailability(runtimeExists);
         UpdateEncodingAvailability();
         var enabled = CollectSuperResolutionScale() > 1;
+        VsrQualityBox.IsEnabled = enabled;
         var nrEnabled = NrEnabled;
         NrSettings.IsEnabled = nrEnabled;
         var interpolate = InterpolationEnabled;
@@ -750,7 +783,7 @@ public partial class WorkbenchView : UserControl
             ? "「自动」优先使用用户目录或根目录激活版，再按本机 RTX 代际匹配 nr\\ 下的版本。"
             : "所选 NR DLL 不存在。请放回文件后刷新，或选择其他版本。";
         ProcessingOrderHint.Text = !nrEnabled ? enabled ? "仅 RTX Video 超分 → 编码。NR、光流和历史累积已跳过。"
-                : "NR 与超分均已关闭：直接转码，可使用下方输出滤镜。"
+                : "NR 与超分均已关闭：直接转码，可在「画面」页配置输出滤镜。"
             : !enabled ? "超分已关闭：仅处理 DLSS NR。"
             : NrBeforeSuperResolutionBox.IsChecked == true
                 ? "NR → 超分 → 编码。NR 在源分辨率处理，速度更快。"
@@ -797,12 +830,7 @@ public partial class WorkbenchView : UserControl
             StatusText.Text = "图片增强需要可用且已启用的 DLSS NR。";
             return;
         }
-        if (TrackNumberBox.IsEnabled && SelectedAudioTrack == 0)
-        {
-            StatusText.Text = "请输入从 1 开始的音轨序号。";
-            TrackNumberBox.Focus();
-            return;
-        }
+        if (!ValidateEncodingFields()) return;
         var videoOptions = CollectVideoOptions();
         string runtimeDllPath;
         try { runtimeDllPath = NrEnabled ? NrRuntimeCatalog.Resolve((NrRuntimeBox.SelectedItem as NrRuntimeInfo)?.Id) : ""; }
@@ -840,7 +868,7 @@ public partial class WorkbenchView : UserControl
             InterpolationBackend = InterpolationBackendBox.SelectedIndex > 0 ? FrameInterpolationBackend.Rife : FrameInterpolationBackend.NvidiaOpticalFlow,
             InterpolationModel = InterpolationBackendBox.SelectedIndex == 2 ? RifeModel.Full : RifeModel.Lite,
             VsrHostDllPath = DemoPaths.VsrHostDllPath, VsrRuntimeDllPath = DemoPaths.VsrRuntimeDllPath, VsrLogPath = DemoPaths.VsrLogPath,
-            SuperResolutionScale = CollectSuperResolutionScale(), SuperResolutionQuality = 4,
+            SuperResolutionScale = CollectSuperResolutionScale(), SuperResolutionQuality = VsrQualityBox.SelectedIndex + 1,
             NrBeforeSuperResolution = NrBeforeSuperResolutionBox.IsChecked == true,
             Dlss = CollectDlssOptions(), Video = videoOptions, VideoEncoder = VideoCodecNames.Encoder(videoOptions),
             Quality = (int)QualitySlider.Value, MaxFrames = FramesLimitBox.IsChecked == true ? 60 : null,
@@ -937,12 +965,23 @@ public partial class WorkbenchView : UserControl
                     ? await ReplaceOutputAsync(item.InputPath, output, options, _latestProgress, token)
                     : await DlssVideoPipeline.RunAsync(item.InputPath, output, options, _latestProgress, token);
                 _lastOutputPath = result.OutputPath;
+                _runningItem = null;
                 item.SetDone(result, batchOptions.EnableInterpolation, batchOptions.InterpolationMultiplier);
                 done++;
+                if (!item.IsImage)
+                {
+                    // Read actual stream metadata only after a successful publish. A probe error must
+                    // never turn a completed export into a failure or clear its last output path.
+                    try { item.SetOutputDetail(await Task.Run(() => MediaProbe.Probe(result.OutputPath))); }
+                    catch (Exception error) { Log($"无法读取输出规格 {item.FileName}: {error.Message}"); }
+                    if (!_closed && QueueList.SelectedItem == item) ShowItemDetail();
+                }
                 if (generation == _runGeneration)
                 {
                     Progress.Value = 100;
                     CompareButton.IsEnabled = File.Exists(result.OutputPath);
+                    FramesText.Text = $"{result.FramesProcessed} 帧";
+                    SpeedText.Text = $"处理 {result.AverageFps:0.0} fps";
                     OutputText.Text = $"{result.OutputBytes / 1048576.0:0.0} MiB";
                     StatusText.Text = $"完成 · {item.FileName} · {result.AverageFps:0.0} fps";
                     LivePreviewText.Text = "完成 · 停留在最后一帧";

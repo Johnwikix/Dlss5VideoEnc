@@ -61,6 +61,12 @@
         </Setter>
     </Style>
 
+    <Style Selector="TabControl.Inspector > TabItem">
+        <Setter Property="Padding" Value="10,8" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="MinHeight" Value="36" />
+    </Style>
+
     <!-- ============ Typography ============ -->
     <Style Selector="TextBlock.PageTitle">
         <Setter Property="FontSize" Value="{StaticResource PageTitleFontSize}" />
