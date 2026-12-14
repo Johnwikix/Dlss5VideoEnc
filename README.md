@@ -37,6 +37,14 @@
 
 ## 📥 下载与安装
 
+### 一键生成三家 GPU 后端的自签名 MSIX
+
+在 Windows x64 项目根目录运行 `pwsh -File .\tools\package-three-gpu.ps1`。命令校验固定依赖、编译 AMD 与 Intel 工作进程、生成含原有 NVIDIA 运行库的本地自用包，并进行签名和完整性验证。新包和公钥位于 `dist\ThreeGPU-版本-时间\`。不会安装应用、信任证书或保留签名私钥。
+
+需要项目原有 NVIDIA 依赖与 Windows 开发工具。AMD HIP 内核和 AMD、Intel 模型需另行提供，可通过 `-AmdAssets` 和 `-IntelAssets` 导入已获授权的本地数据，加 `-RequireModels` 可在缺件时停止。两组 NVIDIA B 差分仅限非商业用途。详见[依赖、外置权重和验收说明](docs/experimental-nr.md)。
+
+本机自用离线目录可加 `-LocalAssets -AmdAssets 'D:\NR\Magpie-DLSS5-AMD-0.46.zip' -FetchIntelHt` 构建。请先确认有权在本机使用相关数据。交付目录下运行 `pwsh -File .\prepare-three-gpu.ps1` 即可在安装前校验并预置 269 个文件，无需手动选择模型路径。脚本不会自动信任证书。仅在手动信任匹配公钥后加 `-Install` 安装或升级应用。请勿分发此目录。
+
 <div align="center">
 
 | [ZIP / 目录发布](https://github.com/Johnwikix/Dlss5VideoEnc/releases/latest) | [MSIX 安装包](https://github.com/Johnwikix/Dlss5VideoEnc/releases/latest) |

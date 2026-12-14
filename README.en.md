@@ -37,6 +37,14 @@
 
 ## 📥 Download & Install
 
+### One-command, self-signed MSIX with three GPU backends
+
+Run `pwsh -File .\tools\package-three-gpu.ps1` from the repository root on Windows x64. The command checks pinned dependencies, builds the AMD and Intel workers, stages the existing NVIDIA runtime, signs and verifies a local package, and writes the MSIX and public CER to a fresh `dist\ThreeGPU-version-time\` folder. It does not install the app, trust certificates or retain the signing key.
+
+This requires the project's NVIDIA dependencies and Windows development tools. The AMD HIP modules and the AMD and Intel models stay external. Use `-AmdAssets` and `-IntelAssets` to import authorized local files and `-RequireModels` to fail if unavailable. The two NVIDIA B deltas are non-commercial only. See [dependencies, external models and verification](docs/experimental-nr.md).
+
+For an authorized private offline copy, add `-LocalAssets -AmdAssets 'D:\NR\Magpie-DLSS5-AMD-0.46.zip' -FetchIntelHt`. Run `pwsh -File .\prepare-three-gpu.ps1` in that delivery folder to verify and stage 269 files before installation. After manually trusting the matching public certificate, add `-Install` to install or update the app. Do not redistribute the folder.
+
 <div align="center">
 
 | [ZIP / folder release](https://github.com/Johnwikix/Dlss5VideoEnc/releases/latest) | [MSIX package](https://github.com/Johnwikix/Dlss5VideoEnc/releases/latest) |

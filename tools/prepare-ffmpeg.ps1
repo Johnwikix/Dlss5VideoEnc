@@ -1,13 +1,13 @@
 [CmdletBinding()]
-param([string]$ArchivePath = '')
+param([string]$ArchivePath = '', [string]$DestinationDirectory = '', [string]$CacheDirectory = '')
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$name = 'ffmpeg-N-127579-g5cb9fcd211-win64-gpl-shared'
-$hash = '345ab5b89c11583c1e309a3d47fce5d44dabe8f7acf81cff3fc974485a500070'
-$url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-16-13-04/$name.zip"
-$cache = Join-Path $repo '.qa\ffmpeg-dependency'
+$name = 'ffmpeg-N-129980-g60a52807d7-win64-gpl-shared'
+$hash = 'c36a5fefc790060f2d9379b1f75ec14cf71af26825d8187bd37fb38660bd9720'
+$url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-14-12-45/$name.zip"
+$cache = if ($CacheDirectory) { $CacheDirectory } else { Join-Path $repo '.qa\ffmpeg-dependency' }
 New-Item -ItemType Directory -Path $cache -Force | Out-Null
 if ([string]::IsNullOrWhiteSpace($ArchivePath)) {
     $ArchivePath = Join-Path $cache ($name + '.zip')
@@ -20,7 +20,7 @@ if ((Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvar
 }
 Expand-Archive -LiteralPath $ArchivePath -DestinationPath $cache -Force
 $source = Join-Path $cache $name
-$destination = Join-Path $repo 'runtime'
+$destination = if ($DestinationDirectory) { $DestinationDirectory } else { Join-Path $repo 'runtime' }
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
 foreach ($file in @('ffmpeg.exe', 'ffprobe.exe', '*.dll')) {
     Get-ChildItem -LiteralPath (Join-Path $source 'bin') -Filter $file -File |

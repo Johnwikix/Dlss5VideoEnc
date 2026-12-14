@@ -14,19 +14,34 @@ public static class ExperimentalNr
         return Path.Combine(Path.GetFullPath(root), backend.ToString().ToLowerInvariant());
     }
 
+    internal static string BinaryDirectory(NrBackend backend)
+    {
+        var bundled = Path.Combine(AppContext.BaseDirectory, "experimental-nr", backend.ToString().ToLowerInvariant());
+        // A signed package always executes its own workers, never an EXE alongside external weights.
+        return Directory.Exists(bundled) ? bundled : DirectoryFor(backend);
+    }
+
     public static string? InstallationError(NrBackend backend, bool includeDirectory = true)
     {
         if (backend == NrBackend.Nvidia) return null;
-        string root = DirectoryFor(backend);
-        string suffix = includeDirectory ? $"，请检查 {root}" : "";
-        string[] required = backend == NrBackend.Amd
-            ? ["nr-worker.exe", "LmxxfNrRuntime.dll", "shaders/native_codec_encode.hlsl", "native-game-tiled-assets/HIP/SHA256SUMS"]
-            : ["nr-worker.exe", "libxmx.dll", "gemm_coopmat.spv", "mlxw/dlssnr-logical.safetensors"];
-        foreach (var file in required)
-            if (!File.Exists(Path.Combine(root, file))) return $"实验性 {(backend == NrBackend.Amd ? "AMD" : "Intel")} NR 缺少 {file}{suffix}";
-        if (backend == NrBackend.Amd && !File.Exists(Path.Combine(root, "native-game-tiled-assets", "block0-ffn.f16")) &&
-            !File.Exists(Path.Combine(root, "native-game-tiled-assets", "block0-ffn.f32")))
-            return $"AMD NR 缺少模型 native-game-tiled-assets/block0-ffn.f16 或 .f32{suffix}";
+        string root = DirectoryFor(backend), binary = BinaryDirectory(backend);
+        string Missing(string item, string directory) =>
+            $"实验性 {(backend == NrBackend.Amd ? "AMD" : "Intel")} NR 缺少 {item}" + (includeDirectory ? $"，请检查 {directory}" : "");
+        string[] workerFiles = backend == NrBackend.Amd
+            ? ["nr-worker.exe", "LmxxfNrRuntime.dll", "shaders/native_codec_encode.hlsl", "shaders/native_codec_decode.hlsl"]
+            : ["nr-worker.exe", "libxmx.dll", "gemm_coopmat.spv"];
+        foreach (var file in workerFiles)
+            if (!File.Exists(Path.Combine(binary, file))) return Missing(file, binary);
+        if (backend == NrBackend.Intel)
+        {
+            const string model = "mlxw/dlssnr-logical.safetensors";
+            return File.Exists(Path.Combine(root, model)) ? null : Missing(model, root);
+        }
+        const string assets = "native-game-tiled-assets";
+        foreach (var file in new[] { "HIP/SHA256SUMS", "noise.f32" })
+            if (!File.Exists(Path.Combine(root, assets, file))) return Missing($"{assets}/{file}", root);
+        if (!File.Exists(Path.Combine(root, assets, "block0-ffn.f16")) && !File.Exists(Path.Combine(root, assets, "block0-ffn.f32")))
+            return Missing($"{assets}/block0-ffn.f16 或 .f32", root);
         return null;
     }
 
@@ -55,6 +70,8 @@ internal sealed class ExperimentalNrWorker : IDisposable
     private readonly int _timeout;
     private readonly NrBackend _backend;
     private string _diagnostic = "";
+    private readonly TaskCompletionSource _stderrClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool _readingErrors;
     private volatile bool _timedOut;
     private bool _finished;
 
@@ -69,7 +86,7 @@ internal sealed class ExperimentalNrWorker : IDisposable
         if (_backend == NrBackend.Amd && (width > 2560 || height > 1080 || (long)width * height > 1920 * 1080))
             throw new NotSupportedException("AMD NR 输入限宽 2560、高 1080，且不超过 1920×1080 像素。");
         _bytes = checked(width * height * 4);
-        string exe = options.NrWorkerExecutablePath ?? Path.Combine(ExperimentalNr.DirectoryFor(_backend), "nr-worker.exe");
+        string exe = options.NrWorkerExecutablePath ?? Path.Combine(ExperimentalNr.BinaryDirectory(_backend), "nr-worker.exe");
         _process.StartInfo = new ProcessStartInfo(exe)
         {
             WorkingDirectory = Path.GetDirectoryName(exe)!,
@@ -77,6 +94,7 @@ internal sealed class ExperimentalNrWorker : IDisposable
             RedirectStandardError = true, CreateNoWindow = true,
             ArgumentList = { "--nr-worker-v1", _backend.ToString(), width.ToString(), height.ToString() },
         };
+        _process.StartInfo.Environment["DLSS5_NR_ASSET_DIR"] = ExperimentalNr.DirectoryFor(_backend);
         // libxmx otherwise prefers compatible discrete adapters over integrated ones.
         if (_backend == NrBackend.Intel) _process.StartInfo.Environment["XMX_DEVICE"] = "140V";
         if (_backend == NrBackend.Amd)
@@ -87,6 +105,7 @@ internal sealed class ExperimentalNrWorker : IDisposable
         }
         _process.ErrorDataReceived += (_, e) =>
         {
+            if (e.Data == null) { _stderrClosed.TrySetResult(); return; }
             if (!string.IsNullOrWhiteSpace(e.Data)) Volatile.Write(ref _diagnostic, e.Data[..Math.Min(e.Data.Length, 1024)]);
         };
         _watchdog = new Timer(_ => { _timedOut = true; Abort(); });
@@ -94,6 +113,7 @@ internal sealed class ExperimentalNrWorker : IDisposable
         {
             _process.Start();
             _process.BeginErrorReadLine();
+            _readingErrors = true;
             _cancel = token.Register(Abort);
             _input = _process.StandardInput.BaseStream;
             _output = _process.StandardOutput.BaseStream;
@@ -104,8 +124,8 @@ internal sealed class ExperimentalNrWorker : IDisposable
         }
         catch (Exception error)
         {
-            Dispose();
-            throw Failure(error);
+            try { throw Failure(error); }
+            finally { Dispose(); }
         }
     }
 
@@ -118,6 +138,10 @@ internal sealed class ExperimentalNrWorker : IDisposable
     {
         if (_token.IsCancellationRequested) return new OperationCanceledException(_token);
         if (_timedOut) return new TimeoutException($"实验性 {_backend} NR 响应超时，已停止工作进程。", error);
+        // stdout EOF can precede delivery of the last asynchronous stderr line.
+        // Bound the wait even if a broken worker leaves a pipe open.
+        if (_readingErrors) _stderrClosed.Task.Wait(1000);
+        if (_token.IsCancellationRequested) return new OperationCanceledException(_token);
         var detail = Volatile.Read(ref _diagnostic);
         return new InvalidOperationException($"实验性 {_backend} NR 失败：{(detail.Length == 0 ? error.Message : detail)}", error);
     }

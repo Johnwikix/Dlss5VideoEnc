@@ -42,6 +42,14 @@ try {
     } else {
         Copy-Item LmxxfNrRuntime.dll $dest
         Copy-Item "$src\shaders" $dest -Recurse -Force
+        # 0.46 reuses the 0.45 model payload. Derive the list from the pinned upstream audit.
+        $audit = Get-Content -LiteralPath "$src\Development\releases\0.45\evidence\independent-package-metadata.json" -Raw | ConvertFrom-Json
+        $files = @($audit[0].entry_names | ForEach-Object {
+            if ($_ -cmatch '/native-game-tiled-assets/([A-Za-z0-9_-]+\.f(?:16|32))$') { $Matches[1] }
+        } | Sort-Object -Unique)
+        if ($files.Count -ne 187) { throw "Unexpected AMD tensor list: $($files.Count)" }
+        $files | Set-Content -LiteralPath "$dest\original-files.txt" -Encoding ascii
+        Copy-Item -LiteralPath "$src\Development\releases\0.46\HIP-SHA256SUMS" -Destination $dest
     }
 } finally { Pop-Location }
 Write-Host "Worker: $dest (external weights and AMD HIP modules not included)"

@@ -13,10 +13,12 @@ param(
     [string]$CertificatePassword = '',
     # 显式创建本地测试证书（写入 Cert:\CurrentUser\My 与 artifacts\msix）。
     [switch]$CreateTestCertificate,
+    [switch]$LocalSelfSign,
     # 复用 artifacts\msix\payload 上次产物，跳过完整发布。
     [switch]$SkipStage,
     # 指定其它已舞台化的负载目录（例如单独验证修复后的负载）。
     [string]$PayloadDirectory = '',
+    [string]$StageDirectory = '',
     [switch]$NoRestore
 )
 
@@ -28,6 +30,10 @@ $packaging = Join-Path $repoRoot 'packaging\Dlss5VideoEnc.Msix'
 $manifestSource = Join-Path $packaging 'Package.appxmanifest'
 $assetsSource = Join-Path $packaging 'Assets'
 $stageRoot = Join-Path $repoRoot 'artifacts\msix'
+if ($StageDirectory) {
+    $stageRoot = [IO.Path]::GetFullPath($StageDirectory)
+    if (Test-Path -LiteralPath $stageRoot) { throw "自定义暂存目录必须为新路径：$stageRoot" }
+}
 $payloadDir = Join-Path $stageRoot 'payload'
 if (-not [string]::IsNullOrWhiteSpace($PayloadDirectory)) {
     $payloadDir = [IO.Path]::GetFullPath($PayloadDirectory)
@@ -41,6 +47,9 @@ $payloadPrefix = 'Dlss5Demo.App'
 $executableName = 'Dlss5VideoEnc.exe'
 $publisher = 'CN=CF259542-70C0-4852-9523-066A80212473'
 
+if ($LocalSelfSign -and ($PSVersionTable.PSVersion.Major -lt 7 -or $CreateTestCertificate -or $CertificatePath)) {
+    throw 'LocalSelfSign requires PowerShell 7 and no other signing option.'
+}
 if ($Version -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "-Version 必须是四段版本号（如 0.1.0.0）：$Version" }
 foreach ($required in @($manifestSource, $assetsSource)) {
     if (-not (Test-Path -LiteralPath $required)) { throw "缺少打包资源：$required" }
@@ -84,15 +93,15 @@ function Resolve-SdkTool([string]$Name, [string]$ExplicitPath) {
 
 # 1. 完整发布负载：与 ZIP 发布共用 tools/package.ps1，包含 runtime、FFmpeg 与许可证。
 if (-not $SkipStage) {
-    $stageArgs = @(
-        '-Configuration', $Configuration,
-        '-OutputRoot', $stageRoot,
-        '-OutputName', 'payload',
-        '-ReuseOutputDirectory',
-        '-NoZip'
-    )
-    if (-not [string]::IsNullOrWhiteSpace($FfmpegDirectory)) { $stageArgs += @('-FfmpegDirectory', $FfmpegDirectory) }
-    if ($NoRestore) { $stageArgs += '-NoRestore' }
+    $stageArgs = @{
+        Configuration = $Configuration
+        OutputRoot = $stageRoot
+        OutputName = 'payload'
+        ReuseOutputDirectory = !$StageDirectory
+        NoZip = $true
+        NoRestore = $NoRestore
+        FfmpegDirectory = $FfmpegDirectory
+    }
     Write-Host '[msix] 生成完整发布负载（package.ps1）…'
     & (Join-Path $repoRoot 'tools\package.ps1') @stageArgs
 }
@@ -147,6 +156,42 @@ Write-Host "[msix] MakeAppx: $makeAppxPath"
 if ($LASTEXITCODE -ne 0) { throw "makeappx 失败（$LASTEXITCODE）；未生成 MSIX。" }
 
 # 5. 可选签名。未签名包只能按松散布局注册，可安装分发应使用签名包。
+if ($LocalSelfSign) {
+    $signToolPath = Resolve-SdkTool 'signtool.exe' ''
+    $publicPath = [IO.Path]::ChangeExtension($msixPath, '.cer')
+    $keyDir = Join-Path $stageRoot ([guid]::NewGuid().ToString('N'))
+    $keyFile = Join-Path $keyDir 'temporary.pfx'
+    $rsa = [Security.Cryptography.RSA]::Create(3072)
+    $cert = $null
+    try {
+        $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new($publisher, $rsa,
+            [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $oids = [Security.Cryptography.OidCollection]::new()
+        $null = $oids.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.3'))
+        $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($oids, $true))
+        $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new('DigitalSignature', $true))
+        $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($false, $false, 0, $true))
+        $now = [DateTimeOffset]::UtcNow
+        $cert = $request.CreateSelfSigned($now.AddMinutes(-10), $now.AddYears(2))
+        $security = [Security.AccessControl.DirectorySecurity]::new()
+        $security.SetAccessRuleProtection($true, $false)
+        $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.WindowsIdentity]::GetCurrent().User, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+        [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($keyDir), $security)
+        $secret = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+        [IO.File]::WriteAllBytes($keyFile, $cert.Export('Pfx', $secret))
+        & $signToolPath sign /fd SHA256 /f $keyFile /p $secret $msixPath
+        if ($LASTEXITCODE) { throw 'SignTool could not sign the local MSIX.' }
+        [IO.File]::WriteAllBytes($publicPath, $cert.Export('Cert'))
+        Write-Host "[msix] Public certificate $publicPath ($($cert.Thumbprint)). No trust was installed."
+    } finally {
+        $secret = $null
+        if ($null -ne $cert) { $cert.Dispose() }
+        $rsa.Dispose()
+        if (Test-Path -LiteralPath $keyFile) { [IO.File]::Delete($keyFile) }
+        if (Test-Path -LiteralPath $keyDir) { [IO.Directory]::Delete($keyDir, $false) }
+    }
+}
 if ($CreateTestCertificate) {
     $now = Get-Date
     # 本机证书存储里可能有大量同 Subject 的测试证书（含已过期/无私钥的），
@@ -185,6 +230,6 @@ $item = Get-Item -LiteralPath $msixPath
 Write-Host "[msix] 布局目录：$layoutDir"
 Write-Host "[msix] MSIX：$($item.FullName)"
 Write-Host ("[msix] 大小：{0:N1} MB" -f ($item.Length / 1MB))
-if ([string]::IsNullOrWhiteSpace($CertificatePath)) {
+if (!$LocalSelfSign -and [string]::IsNullOrWhiteSpace($CertificatePath)) {
     Write-Host '[msix] 当前为未签名包。安装需签名证书，或在开发者模式下用 Add-AppxPackage -Register 注册布局目录中的 AppxManifest.xml。'
 }

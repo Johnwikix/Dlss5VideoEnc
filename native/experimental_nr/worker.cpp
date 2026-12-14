@@ -11,8 +11,27 @@
 #include <vector>
 #include <string>
 
+static std::wstring asset(const wchar_t* relative) {
+    const wchar_t* root = _wgetenv(L"DLSS5_NR_ASSET_DIR");
+    return std::wstring(root && *root ? root : L".") + L"\\" + relative;
+}
+
 #ifdef NR_INTEL
 #include "nr_image_c.h"
+
+static void openModel(nr_safetensors& model, char* error, size_t capacity) {
+    auto path = asset(L"mlxw/dlssnr-logical.safetensors");
+    int length = WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::vector<char> utf8(length);
+    if (!length || !WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, utf8.data(), length, nullptr, nullptr))
+        throw std::runtime_error("Invalid Intel model path");
+    if (nr_st_open(utf8.data(), &model, error, capacity)) throw std::runtime_error(error);
+    nr_topology topology{};
+    if (nr_topology_from_safetensors(&model, &topology, error, capacity))
+        throw std::runtime_error(error);
+    if (model.count != 649 || topology.preset != 'A')
+        throw std::runtime_error("Expected Intel logical network A (649 tensors)");
+}
 
 class Engine {
     nr_rt rt{};
@@ -32,8 +51,7 @@ public:
         if (!device || !strstr(device, "Intel") ||
             (!strstr(device, "140V") && !strstr(device, "B570") && !strstr(device, "B580")))
             throw std::runtime_error("Intel Arc 140V / B570 / B580 XMX Vulkan device not selected");
-        if (nr_st_open("mlxw/dlssnr-logical.safetensors", &model, error, sizeof error))
-            throw std::runtime_error(error);
+        openModel(model, error, sizeof error);
         if (nr_img_pipe_init(&pipe, &rt, &model, error, sizeof error)) throw std::runtime_error(error);
         nr_live_settings_default(&settings);
         raw = xmx_buf_create_kind(bytes, XMX_BUF_DEVICE);
@@ -74,6 +92,20 @@ static void transfer(HANDLE stream, unsigned char* ptr, DWORD size, bool write) 
 
 int main(int argc, char** argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+#ifdef NR_INTEL
+    if (argc == 2 && !strcmp(argv[1], "--check-model")) {
+        nr_safetensors model{};
+        char error[1024]{};
+        try {
+            openModel(model, error, sizeof error);
+            nr_st_close(&model);
+            return 0;
+        } catch (const std::exception& e) {
+            fprintf(stderr, "Intel NR: %s\n", e.what());
+            return 1;
+        }
+    }
+#endif
     if (argc != 5 || strcmp(argv[1], "--nr-worker-v1") || strcmp(argv[2], Engine::name)) return 2;
     int w = atoi(argv[3]), h = atoi(argv[4]);
     if (w < 1 || h < 1 || static_cast<long long>(w) * h > 3840 * 2160) return 2;

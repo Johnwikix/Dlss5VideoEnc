@@ -13,6 +13,14 @@ internal static class ExperimentalNrTests
         string? mode = Environment.GetEnvironmentVariable(Behavior);
         using var input = Console.OpenStandardInput();
         using var output = Console.OpenStandardOutput();
+        if (mode == "diagnostic")
+        {
+            output.WriteByte((byte)'?');
+            output.Flush();
+            Thread.Sleep(100);
+            Console.Error.WriteLine("adapter startup failed");
+            return;
+        }
         var pixels = new byte[checked(int.Parse(args[2]) * int.Parse(args[3]) * 4)];
         output.WriteByte(mode == "bad" ? (byte)'?' : (byte)args[1][0]);
         int frames = 0;
@@ -66,7 +74,7 @@ internal static class ExperimentalNrTests
                 "-f", "lavfi", "-i", "sine=d=1:r=48000", "-c:v", "libx264", "-c:a", "aac", input]);
             var pixels = Enumerable.Repeat((byte)73, 64 * 64 * 4).ToArray();
             StillImageCodec.Encode(At("source.png"), pixels, 64, 64, true, 19);
-            foreach (var mode in new[] { "bad", "exit", "drain", "stall", "cancel" })
+            foreach (var mode in new[] { "diagnostic", "bad", "exit", "drain", "stall", "cancel" })
             {
                 Environment.SetEnvironmentVariable(Behavior, mode == "cancel" ? "stall" : mode);
                 using var cancellation = new CancellationTokenSource();
@@ -80,6 +88,7 @@ internal static class ExperimentalNrTests
                 }
                 catch (OperationCanceledException) when (mode == "cancel") { }
                 catch (TimeoutException) when (mode == "stall") { }
+                catch (InvalidOperationException error) when (mode == "diagnostic" && error.Message.Contains("adapter startup failed")) { }
                 catch (InvalidOperationException error) when (mode is "bad" or "exit" or "drain" && error.Message.Contains("NR")) { }
                 if (File.Exists(output)) throw new Exception("Incomplete NR output remained: " + mode);
                 Console.WriteLine("PASS isolated worker " + mode);

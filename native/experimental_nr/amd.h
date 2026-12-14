@@ -123,7 +123,8 @@ public:
         api.struct_size = LMXXF_NR_API_V1_SIZE;
         nr(get(LMXXF_NR_ABI_VERSION, &api));
         if (api.abi_version != LMXXF_NR_ABI_VERSION) throw std::runtime_error("Requires lmxxf ABI v1");
-        LmxxfNrCreateInfo info{ sizeof(info), device.Get(), queue.Get(), L"native-game-tiled-assets", 0 };
+        const auto assets = asset(L"native-game-tiled-assets");
+        LmxxfNrCreateInfo info{ sizeof(info), device.Get(), queue.Get(), assets.c_str(), 0 };
         nr(api.Create(&info, &context));
         nr(api.PrepareSession(context));
     }

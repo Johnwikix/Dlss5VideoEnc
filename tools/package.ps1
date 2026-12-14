@@ -221,6 +221,10 @@ foreach ($pattern in @('avcodec-*.dll', 'avdevice-*.dll', 'avfilter-*.dll', 'avf
     $libraries = @(Get-ChildItem -LiteralPath $FfmpegDirectory -Filter $pattern -File)
     if ($libraries.Count -ne 1) { throw "FFmpeg 库不唯一或缺失：$pattern" }
     $libraries | Copy-Item -Destination $packageDirectory -Force
+    # NativeVideo loads from runtime first. Match all six in-process libraries to the selected EXEs.
+    if ($pattern -ne 'avdevice-*.dll') {
+        $libraries | Copy-Item -Destination $runtimeDestination -Force
+    }
 }
 foreach ($name in @('ffmpeg.exe', 'ffprobe.exe')) {
     Copy-Item -LiteralPath (Join-Path $FfmpegDirectory $name) -Destination $packageDirectory
@@ -239,10 +243,13 @@ foreach ($candidate in @(
     (Join-Path (Split-Path -Parent $FfmpegDirectory) 'LICENSE.txt')
 )) {
     if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        Copy-Item -LiteralPath $candidate -Destination (Join-Path $runtimeDestination 'LICENSE.txt') -Force
         Copy-Item -LiteralPath $candidate -Destination (Join-Path $licenseDestination 'FFmpeg_LICENSE.txt')
         break
     }
 }
+
+Assert-File (Join-Path $licenseDestination 'FFmpeg_LICENSE.txt')
 
 # 必须在生成 SHA256SUMS.txt / PACKAGE_NOTES.txt 之前完成：清单哈希要反映修复后的文件。
 # 仅影响 MSIX 签名可用性；ZIP 解压运行完全不受影响。
@@ -273,7 +280,7 @@ SDR 强制 HDR10 使用驱动 RTX Video HDR 在 Vulkan 补帧后映射为 BT.202
 「自动」保留 DLSS5_NR_RUNTIME_DLL、mods\nvngx_dlssnr.dll、DLSS5_GPU_SERIES 与默认 DLL 的原有优先级。明确选择的版本优先于自动策略。
 「打开目录」定位选中的源文件。输出保存在源文件同目录，队列项的「打开输出目录」在资源管理器中打开最近一次成功结果所在的文件夹。
 「重置已完成」将已结束项恢复为待处理。勾选「覆盖上次输出」后，重跑成功时替换同格式的上次结果；默认使用新文件名。
-AMD/Intel 的 OpenDLSS-NR 后端当前未接入，AMD/Intel 仅用于 FFmpeg AMF/QSV 编码。
+AMD、Intel 实验性 NR 需专用组件与本地模型。请在 DLSS NR 页选择后端并检查组件。AMF/QSV 编码可独立使用。
 NVIDIA 组件仍遵循 licenses\NVIDIA_RTX_Video_SDK_License.pdf 中的许可。
 本应用使用 NVIDIA RTX Video SDK。第三方文件不受本项目源码许可覆盖。
 FFmpeg 来源和完整编译配置记录在 FFmpeg_VERSION.txt 中。
