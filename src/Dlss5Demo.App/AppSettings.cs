@@ -15,6 +15,7 @@ public sealed class AppSettings
 
     // DLSS NR
     public bool EnableNr { get; set; } = true;
+    public Core.NrBackend NrBackend { get; set; }
     /// <summary>Catalog path ID；空 = 「自动」策略（环境变量 → mods → 设置页目录 → 内置 runtime）。</summary>
     public string NrRuntimeId { get; set; } = "";
     public int DlssNrPreset { get; set; } = 1;

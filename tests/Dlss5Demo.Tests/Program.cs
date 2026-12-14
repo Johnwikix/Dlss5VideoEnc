@@ -2,6 +2,7 @@ using Dlss5Demo.Core;
 using System.Numerics;
 using System.Diagnostics;
 
+if (args.FirstOrDefault() == "--nr-worker-v1") { ExperimentalNrTests.Serve(args); return; }
 if (RtxVideoWorker.TryServe(args)) return;
 
 var detectOnly = Array.IndexOf(args, "--detect");
@@ -19,6 +20,7 @@ if (detectOnly >= 0)
 
 var tests = new (string Name, Action Run)[]
 {
+    ("Experimental NR is opt-in and persists selection", ExperimentalNrTests.Settings),
     ("NR versions are discovered recursively and keep stable IDs on refresh", NrRuntimeCatalogTests.Discovery),
     ("NR settings directory adds custom entries without duplicating runtime", NrMigrationTests.UserDirectoryDiscovery),
     ("NR runtime migration moves, deduplicates and renames on conflict", NrMigrationTests.MigrationMovesAndDeduplicates),
@@ -60,6 +62,7 @@ foreach (var test in tests)
     Console.WriteLine($"PASS {test.Name}");
 }
 Console.WriteLine($"{tests.Length} regression checks passed.");
+if (args.Contains("--experimental-nr")) await ExperimentalNrTests.RunAsync();
 if (args.Contains("--direct")) await DirectTranscodeTests.RunAsync();
 if (args.Contains("--cancel-output")) await DecoderFrameCountTests.CancelOutputAsync();
 if (args.Contains("--vsr-effect")) VsrEffectTests.Run();

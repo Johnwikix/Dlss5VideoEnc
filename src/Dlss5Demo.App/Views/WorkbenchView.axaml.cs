@@ -70,6 +70,7 @@ public partial class WorkbenchView : UserControl
         _previewRenderTimer.Tick += RenderPreviewFrames;
         _previewRenderTimer.Start();
         SizeChanged += (_, _) => LogBox.Height = Bounds.Height < 750 ? 58 : 96;
+        NrBackendBox.SelectionChanged += (_, _) => UpdateProcessingOrderHint();
         NrRuntimeBox.SelectionChanged += (_, _) => UpdateProcessingOrderHint();
         MotionGuidanceBox.PropertyChanged += (_, change) =>
         {
@@ -167,6 +168,7 @@ public partial class WorkbenchView : UserControl
     private void CaptureInto(AppSettings target)
     {
         target.NrPresetSettingsVersion = AppSettings.CurrentNrPresetSettingsVersion;
+        target.NrBackend = SelectedNrBackend;
         target.EnableNr = EnableNrBox.IsChecked == true;
         target.NrRuntimeId = (NrRuntimeBox.SelectedItem as NrRuntimeInfo)?.Id ?? "";
         SaveEditedPass();
@@ -233,6 +235,7 @@ public partial class WorkbenchView : UserControl
     private void ApplySettings()
     {
         var settings = _session!.Settings;
+        Select(NrBackendBox, Enum.IsDefined(settings.NrBackend) ? (int)settings.NrBackend : 0);
         EnableNrBox.IsChecked = settings.EnableNr;
         _passes.Clear();
         _passes.Add(new NrPassOptions
@@ -437,7 +440,7 @@ public partial class WorkbenchView : UserControl
         {
             var path = file.TryGetLocalPath();
             if (!string.IsNullOrWhiteSpace(path) &&
-                (_capabilities != null && EnableNrBox.IsEnabled ? InputExtensions : VideoExtensions).Contains(Path.GetExtension(path)))
+                (_capabilities != null && CanAddImages ? InputExtensions : VideoExtensions).Contains(Path.GetExtension(path)))
                 paths.Add(path);
         }
         return paths;
@@ -476,7 +479,7 @@ public partial class WorkbenchView : UserControl
         {
             var path = raw.Trim().Trim('"');
             if (!File.Exists(path) || !InputExtensions.Contains(Path.GetExtension(path))) continue;
-            if (!EnableNrBox.IsEnabled && StillImage.IsImageFile(path))
+            if (!CanAddImages && StillImage.IsImageFile(path))
             {
                 Log($"已跳过 {Path.GetFileName(path)}：{NrUnavailable.Text}");
                 continue;
@@ -650,9 +653,9 @@ public partial class WorkbenchView : UserControl
         var video = Filter("视频文件", VideoExtensions);
         var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = EnableNrBox.IsEnabled ? "选择输入视频或图片（可多选）" : "选择输入视频（可多选）",
+            Title = CanAddImages ? "选择输入视频或图片（可多选）" : "选择输入视频（可多选）",
             AllowMultiple = true,
-            FileTypeFilter = EnableNrBox.IsEnabled
+            FileTypeFilter = CanAddImages
                 ? [Filter("媒体文件", InputExtensions), video, Filter("图片文件", StillImage.Extensions)]
                 : [video],
         });
@@ -758,6 +761,8 @@ public partial class WorkbenchView : UserControl
         };
     }
 
+    private void RefreshExperimental_Click(object? sender, RoutedEventArgs e) => UpdateProcessingOrderHint();
+
     private void UpdateProcessingOrderHint()
     {
         var runtime = NrRuntimeBox.SelectedItem as NrRuntimeInfo;
@@ -774,6 +779,13 @@ public partial class WorkbenchView : UserControl
         FpsBox.IsEnabled = !interpolate;
         GifFpsBox.IsEnabled = !interpolate;
         NrBeforeSuperResolutionBox.IsEnabled = enabled && nrEnabled;
+        if (Experimental)
+        {
+            RuntimeBadge.Text = $"{SelectedNrBackend} NR · 实验";
+            RuntimeBadge.Tone = "off";
+            ProcessingOrderHint.Text = "实验性 NR 使用软件解码，仅处理 SDR，超分与补帧已暂停。";
+            return;
+        }
         RuntimeBadge.Text = !EnableNrBox.IsEnabled ? "NR · 不可用" : !nrEnabled ? "NR · 已关闭"
             : runtimeExists ? "NR 运行库 · 就绪" : "NR 运行库 · 缺失";
         RuntimeBadge.Tone = !nrEnabled ? "off" : runtimeExists ? "ready" : "missing";
@@ -828,10 +840,17 @@ public partial class WorkbenchView : UserControl
             StatusText.Text = "图片增强需要可用且已启用的 DLSS NR。";
             return;
         }
+        if (Experimental && ExperimentalNr.InstallationError(SelectedNrBackend) is { } reason)
+        {
+            OptionsTabs.SelectedIndex = 4;
+            StatusText.Text = reason;
+            UpdateProcessingOrderHint();
+            return;
+        }
         if (!ValidateEncodingFields()) return;
         var videoOptions = CollectVideoOptions();
         string runtimeDllPath;
-        try { runtimeDllPath = NrEnabled ? NrRuntimeCatalog.Resolve((NrRuntimeBox.SelectedItem as NrRuntimeInfo)?.Id) : ""; }
+        try { runtimeDllPath = NrEnabled && !Experimental ? NrRuntimeCatalog.Resolve((NrRuntimeBox.SelectedItem as NrRuntimeInfo)?.Id) : ""; }
         catch (FileNotFoundException error)
         {
             StatusText.Text = error.Message;
@@ -859,8 +878,8 @@ public partial class WorkbenchView : UserControl
             HostDllPath = DemoPaths.HostDllPath,
             RuntimeDllPath = runtimeDllPath,
             LogPath = DemoPaths.LogPath,
-            EnableNr = NrEnabled,
-            DecodeMode = (VideoDecodeMode)Math.Clamp(DecodeModeBox.SelectedIndex, 0, 2),
+            EnableNr = NrEnabled, NrBackend = SelectedNrBackend,
+            DecodeMode = Experimental ? VideoDecodeMode.Software : (VideoDecodeMode)Math.Clamp(DecodeModeBox.SelectedIndex, 0, 2),
             EnableInterpolation = InterpolationEnabled,
             InterpolationMultiplier = InterpolationMultiplierBox.SelectedIndex switch { 1 => 4, 2 => 6, _ => 2 },
             InterpolationBackend = InterpolationBackendBox.SelectedIndex > 0 ? FrameInterpolationBackend.Rife : FrameInterpolationBackend.NvidiaOpticalFlow,
@@ -868,7 +887,7 @@ public partial class WorkbenchView : UserControl
             VsrHostDllPath = DemoPaths.VsrHostDllPath, VsrRuntimeDllPath = DemoPaths.VsrRuntimeDllPath, VsrLogPath = DemoPaths.VsrLogPath,
             SuperResolutionScale = CollectSuperResolutionScale(), SuperResolutionQuality = VsrQualityBox.SelectedIndex + 1,
             NrBeforeSuperResolution = NrBeforeSuperResolutionBox.IsChecked == true,
-            Dlss = CollectDlssOptions(), Video = videoOptions, VideoEncoder = VideoCodecNames.Encoder(videoOptions),
+            Dlss = Experimental ? new DlssNrOptions() : CollectDlssOptions(), Video = videoOptions, VideoEncoder = VideoCodecNames.Encoder(videoOptions),
             Quality = (int)QualitySlider.Value,
             CopyAudio = videoOptions.AudioCodec != AudioCodec.None, EnablePreviewFrames = true,
             PreviewFramesPerSecond = 60,
@@ -880,14 +899,15 @@ public partial class WorkbenchView : UserControl
             session.Save();
             session.IsProcessing = true;
         }
-        var orderLabel = !options.EnableNr ? options.SuperResolutionScale <= 1 ? "直接转码" : $"RTX Video {options.SuperResolutionScale}×"
+        var orderLabel = options.NrBackend != NrBackend.Nvidia ? $"{options.NrBackend} NR（实验）"
+            : !options.EnableNr ? options.SuperResolutionScale <= 1 ? "直接转码" : $"RTX Video {options.SuperResolutionScale}×"
             : options.SuperResolutionScale <= 1 ? "DLSS NR"
             : options.NrBeforeSuperResolution ? $"DLSS NR → RTX Video {options.SuperResolutionScale}×"
             : $"RTX Video {options.SuperResolutionScale}× → DLSS NR";
         if (options.EnableInterpolation) orderLabel += $" → {options.InterpolationBackend} 补帧 {options.InterpolationMultiplier}×";
         var pendingCount = _queue.Count(item => item.State == QueueItemState.Waiting);
         Log($"开始队列: {pendingCount} 个待处理文件 · 设置按当前快照对整批生效 · {orderLabel} · {options.VideoEncoder}");
-        if (options.EnableNr)
+        if (options.EnableNr && options.NrBackend == NrBackend.Nvidia)
             Log($"光流运动矢量: {(options.Dlss.MotionGuidance ? "开启" : "关闭")} · NR 连续历史: {(options.Dlss.ContinuousHistory ? "开启" : "关闭")}");
 
         _cancellationTokenSource = new CancellationTokenSource();

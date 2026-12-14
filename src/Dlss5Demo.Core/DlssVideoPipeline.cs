@@ -15,6 +15,9 @@ public sealed record TranscodeOptions
     public int DecodeDeviceIndex { get; init; }
     /// <summary>Enable DLSS NR, optical flow and temporal correction. False needs no NR runtime.</summary>
     public bool EnableNr { get; init; } = true;
+    public NrBackend NrBackend { get; init; }
+    internal string? NrWorkerExecutablePath { get; init; }
+    internal int NrWorkerTimeoutMs { get; init; } = 120_000;
     /// <summary>独立 GPU 补帧，支持 NVIDIA Vulkan 与 RIFE，默认关闭。</summary>
     public bool EnableInterpolation { get; init; }
     public bool UseGpuFramePipeline { get; init; } = true;
@@ -95,6 +98,9 @@ public static partial class DlssVideoPipeline
         await PipelineGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            ExperimentalNr.Validate(options);
+            if (options.NrBackend != NrBackend.Nvidia)
+                options = options with { DecodeMode = VideoDecodeMode.Software };
             TranscodeResult result;
             try
             {
@@ -166,6 +172,8 @@ public static partial class DlssVideoPipeline
         IProgress<TranscodeProgress>? progress, CancellationToken cancellationToken)
     {
         var video = await Task.Run(() => MediaProbe.Probe(inputPath), cancellationToken).ConfigureAwait(false);
+        if (options.NrBackend != NrBackend.Nvidia && video.IsHdr)
+            throw new NotSupportedException("实验性 NR 仅支持 SDR 输入，不能直接处理 HDR 视频。");
         ValidateDecodeOptions(options, video);
         ValidateDriverHdrOutput(options, video);
         if (video.IsHdr && options.Video is { PreserveHdr: true, VideoCodec: VideoCodec.H265, Profile: CodecProfile.Main })
@@ -234,7 +242,7 @@ public static partial class DlssVideoPipeline
         }
 
         using var vsr = await Task.Run(() => CreateVsr(options, plan, video, cancellationToken), cancellationToken).ConfigureAwait(false);
-        using var host = options.EnableNr ? DlssNrHost.Create(
+        using var host = options.EnableNr && options.NrBackend == NrBackend.Nvidia ? DlssNrHost.Create(
             options.HostDllPath, options.RuntimeDllPath, options.LogPath,
             plan.NrWidth, plan.NrHeight, options.Dlss, plan.Hdr, video.ColorTransfer) : null;
 
@@ -282,7 +290,7 @@ public static partial class DlssVideoPipeline
                 outcome = await Task.Run(() => RunFrameLoop(
                     decoder, encoder, host, vsr, plan, totalFrames, options.LogPath, progress,
                     options.EnablePreviewFrames ? options.PreviewSink : null,
-                    options.PreviewFramesPerSecond, video.Fps, options.UseAsyncNrQueue, cancellationToken, rife, vulkan, options.InterpolationMultiplier, hdrMapper)).ConfigureAwait(false);
+                    options.PreviewFramesPerSecond, video.Fps, options.UseAsyncNrQueue, cancellationToken, rife, vulkan, options.InterpolationMultiplier, hdrMapper, options)).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -408,7 +416,7 @@ public static partial class DlssVideoPipeline
             (long Frames, TimeSpan Elapsed) outcome;
             {
                 using var vsr = await Task.Run(() => CreateVsr(options, plan, video, cancellationToken), cancellationToken).ConfigureAwait(false);
-                using var host = options.EnableNr ? DlssNrHost.Create(
+                using var host = options.EnableNr && options.NrBackend == NrBackend.Nvidia ? DlssNrHost.Create(
                     options.HostDllPath, options.RuntimeDllPath, options.LogPath,
                     plan.NrWidth, plan.NrHeight, options.Dlss, plan.Hdr, video.ColorTransfer) : null;
                 await using (var decoder = new FrameDecoder(inputPath, options, video, plan.Hdr, cancellationToken))
@@ -482,16 +490,19 @@ public static partial class DlssVideoPipeline
         FrameDecoder decoder, RawVideoEncoder encoder, DlssNrHost? host, RtxVideoWorker? vsr,
         ProcessingPlan plan, long totalFrames, string logPath, IProgress<TranscodeProgress>? progress,
         ITranscodePreviewSink? preview, int previewFramesPerSecond, double sourceFps, bool useAsyncNrQueue,
-        CancellationToken cancellationToken, RifeGpuSession? rife, VulkanInterpolationSession? vulkan, int multiplier, DriverHdrMapper? hdrMapper)
+        CancellationToken cancellationToken, RifeGpuSession? rife, VulkanInterpolationSession? vulkan, int multiplier, DriverHdrMapper? hdrMapper, TranscodeOptions options)
     {
         var stopwatch = Stopwatch.StartNew();
         using var hdr = hdrMapper == null ? null : new DriverHdrFrameStream(hdrMapper, encoder, cancellationToken);
         Stream destination = hdr ?? (Stream)encoder;
         using InterpolationFrameStream? interpolation = rife != null ? new RifeFrameStream(destination, rife, multiplier, cancellationToken)
             : vulkan != null ? new VulkanFrameStream(destination, vulkan, cancellationToken) : null;
+        using var experimental = options.NrBackend == NrBackend.Nvidia ? null :
+            new ExperimentalNrWorker(options, plan.NrWidth, plan.NrHeight, cancellationToken);
         var result = RunFrameCore(decoder, interpolation ?? destination, host, vsr, plan,
             totalFrames, logPath, progress, preview, previewFramesPerSecond, sourceFps, useAsyncNrQueue,
-            decoder.Abort, cancellationToken);
+            decoder.Abort, cancellationToken, experimental);
+        experimental?.Complete();
         interpolation?.Complete();
         hdr?.Complete();
         encoder.Complete();
@@ -522,7 +533,7 @@ public static partial class DlssVideoPipeline
         FrameDecoder decoder, Stream destination, DlssNrHost? host, RtxVideoWorker? vsr,
         ProcessingPlan plan, long totalFrames, string logPath, IProgress<TranscodeProgress>? progress,
         ITranscodePreviewSink? preview, int previewFramesPerSecond, double sourceFps, bool useAsyncNrQueue, Action abort,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, ExperimentalNrWorker? experimental = null)
     {
         var gpuFrameCapacity = plan.Hdr && useAsyncNrQueue
             ? vsr?.FrameCapacity ?? FrameSlotCount(plan, motion: false, history: false) : 0;
@@ -538,11 +549,11 @@ public static partial class DlssVideoPipeline
         {
             for (var index = 0; index < slots.Length; index++)
                 slots[index] = new(index, plan.SourceBytes, plan.ProcessBytes, plan.Hdr,
-                    plan.NrBytes, checked(plan.NrWidth * plan.NrHeight), flow != null, temporal != null, vsr, plan.NrFirst, host != null);
-            var order = host == null ? vsr == null ? "直通" : "RTX Video SR"
+                    plan.NrBytes, checked(plan.NrWidth * plan.NrHeight), flow != null, temporal != null, vsr, plan.NrFirst, host != null || experimental != null);
+            var order = experimental != null ? "实验性 NR" : host == null ? vsr == null ? "直通" : "RTX Video SR"
                 : plan.NrFirst ? "光流/输入验证 → NR → 历史 → SR" : "SR → 光流/输入验证 → NR → 历史";
             PipelineLog.Info($"有界帧管线: {slots.Length} 槽; 解码 → {order} → 编码/预览");
-            if (host == null) PipelineLog.Info("DLSS NR 已关闭：跳过 NR、光流和历史累积，不加载 NR 运行库。");
+            if (host == null && experimental == null) PipelineLog.Info("DLSS NR 已关闭：跳过 NR、光流和历史累积，不加载 NR 运行库。");
             var stopwatch = Stopwatch.StartNew();
             var lastReport = -ProgressInterval;
             var previewInterval = TimeSpan.FromSeconds(1.0 / Math.Clamp(previewFramesPerSecond, 1, 60));
@@ -682,6 +693,12 @@ public static partial class DlssVideoPipeline
             }
             var stages = new List<BoundedFramePipeline.Stage<VideoFrameSlot>>();
             if (vsr != null && !plan.NrFirst) stages.Add(BoundedFramePipeline.PerFrame<VideoFrameSlot>(SuperResolution));
+            if (experimental != null)
+            {
+                var size = checked((int)plan.NrBytes);
+                stages.Add(BoundedFramePipeline.PerFrame<VideoFrameSlot>((frame, _) =>
+                    experimental.ProcessFrame(new ReadOnlySpan<byte>(frame.Input, size), new Span<byte>(frame.Output, size))));
+            }
             if (host != null)
             {
                 if (gpuNr is { PreparesAhead: true })
@@ -702,6 +719,7 @@ public static partial class DlssVideoPipeline
             var processed = BoundedFramePipeline.RunStages(slots, Read, stages.ToArray(), Write,
                 () =>
                 {
+                    experimental?.Abort();
                     if (!cancellationToken.IsCancellationRequested) vsr?.Abort();
                     else if (!gpuEncoding) vsr?.AbortIfStalled();
                     abort();

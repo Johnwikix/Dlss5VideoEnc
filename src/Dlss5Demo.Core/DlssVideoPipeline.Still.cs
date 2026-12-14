@@ -33,6 +33,8 @@ public static partial class DlssVideoPipeline
         IProgress<TranscodeProgress>? progress, Stopwatch watch, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (options.NrBackend != NrBackend.Nvidia && MediaProbe.Probe(inputPath).IsHdr)
+            throw new NotSupportedException("实验性 NR 仅支持 SDR 图片。");
         var source = StillImageCodec.Decode(inputPath);
         var width = source.Width;
         var height = source.Height;
@@ -56,49 +58,70 @@ public static partial class DlssVideoPipeline
         var alpha = ExtractAlpha(rgba, pixels);
         var processed = new byte[checked(pixels * 4)];
 
+        if (options.NrBackend != NrBackend.Nvidia)
+        {
+            using var worker = new ExperimentalNrWorker(options, width, height, cancellationToken);
+            worker.ProcessFrame(rgba, processed);
+            worker.Complete();
+        }
+
         using (var reservation = OutputFileNames.Reserve(finalPath))
         {
             finalPath = reservation.Path;
-            var hostOptions = options.Dlss with
+            if (options.NrBackend == NrBackend.Nvidia)
             {
-                ContinuousHistory = false,
-                TemporalStabilization = false,
-                MotionGuidance = false,
-                UseGpuTemporalProcessing = false,
-                FineMotion = false,
-            };
-            using var host = DlssNrHost.Create(options.HostDllPath, options.RuntimeDllPath, options.LogPath,
-                width, height, hostOptions, hdr: false, tiling: true);
-            unsafe
-            {
-                fixed (byte* input = rgba)
-                fixed (byte* output = processed)
+                var hostOptions = options.Dlss with
                 {
-                    if (!host.ProcessFrame(input, output, true))
-                        throw new InvalidOperationException("DLSS NR 处理图片失败。");
+                    ContinuousHistory = false,
+                    TemporalStabilization = false,
+                    MotionGuidance = false,
+                    UseGpuTemporalProcessing = false,
+                    FineMotion = false,
+                };
+                using var host = DlssNrHost.Create(options.HostDllPath, options.RuntimeDllPath, options.LogPath,
+                    width, height, hostOptions, hdr: false, tiling: true);
+                unsafe
+                {
+                    fixed (byte* input = rgba)
+                    fixed (byte* output = processed)
+                    {
+                        if (!host.ProcessFrame(input, output, true))
+                            throw new InvalidOperationException("DLSS NR 处理图片失败。");
+                    }
                 }
             }
 
-            if (alpha != null) RestoreAlpha(processed, alpha, pixels);
-            if (options.EnablePreviewFrames)
+            try
             {
-                options.PreviewSink?.Publish(rgba, width, height, processed, width, height, 1, 1, 0);
+                if (alpha != null) RestoreAlpha(processed, alpha, pixels);
+                if (options.EnablePreviewFrames)
+                {
+                    options.PreviewSink?.Publish(rgba, width, height, processed, width, height, 1, 1, 0);
+                }
+
+                var keepAlpha = alpha != null && Path.GetExtension(finalPath).ToLowerInvariant() == ".png";
+                StillImageCodec.Encode(finalPath, processed, width, height, keepAlpha, options.Quality);
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var elapsed = watch.Elapsed;
+                progress?.Report(new TranscodeProgress(1, 1, 0, elapsed));
+                return new TranscodeResult
+                {
+                    OutputPath = finalPath,
+                    FramesProcessed = 1,
+                    Elapsed = elapsed,
+                    AverageFps = elapsed.TotalSeconds > 0 ? 1 / elapsed.TotalSeconds : 0,
+                    OutputBytes = new FileInfo(finalPath).Length,
+                };
             }
-
-            var keepAlpha = alpha != null && Path.GetExtension(finalPath).ToLowerInvariant() == ".png";
-            StillImageCodec.Encode(finalPath, processed, width, height, keepAlpha, options.Quality);
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var elapsed = watch.Elapsed;
-            progress?.Report(new TranscodeProgress(1, 1, 0, elapsed));
-            return new TranscodeResult
+            catch when (options.NrBackend != NrBackend.Nvidia)
             {
-                OutputPath = finalPath,
-                FramesProcessed = 1,
-                Elapsed = elapsed,
-                AverageFps = elapsed.TotalSeconds > 0 ? 1 / elapsed.TotalSeconds : 0,
-                OutputBytes = new FileInfo(finalPath).Length,
-            };
+                reservation.Dispose();
+                try { File.Delete(finalPath); }
+                catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+                { PipelineLog.Info($"无法清理未完成的图片 {finalPath}：{cleanup.Message}"); }
+                throw;
+            }
         }
     }
 

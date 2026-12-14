@@ -58,7 +58,8 @@ The workbench detects adapters and opens hardware encoders for each codec at sta
 | Video conversion, audio, filters, GIF | CPU and the bundled FFmpeg libraries |
 | H.264, HEVC, AV1 hardware encoding | NVIDIA NVENC, Intel QSV or AMD AMF, checked per codec |
 | Hardware decoding | NVIDIA NVDEC. Auto can fall back to CPU at the first frame. |
-| DLSS NR and still images | NVIDIA RTX, NR host and a compatible runtime. Motion guidance and fine matching are checked separately. |
+| Experimental NR and still images | [Install the AMD RX 9060 / 9070 or Intel Arc 140V / B570 / B580 components](docs/experimental-nr.md) separately. Single-pass SDR only. |
+| NVIDIA DLSS NR and still images | NVIDIA RTX, NR host and a compatible runtime. Motion guidance and fine matching are checked separately. |
 | RTX Video super resolution and forced HDR | Separate RTX Video and driver checks. Forced HDR also needs a 10-bit encoder and is disabled with RIFE. |
 | Interpolation | A successful NVIDIA Vulkan optical flow trial, or RTX on Windows 11 24H2 or later with the RIFE model and the Windows ML NVIDIA TensorRT RTX provider |
 
@@ -72,7 +73,9 @@ RIFE stays disabled during the background Windows ML provider check. Other featu
 
 #### Non-RTX hardware and CPU-only encoding
 
-The workbench falls back to software when the default NVENC encoder is unavailable. You can also select a detected Intel QSV or AMD AMF encoder. Without a recognized RTX adapter or the NR host, the CLI and desktop `--autorun` default to software decoding, `libx265` and NR off. Use `--cpu 1` on any machine to skip GPU detection and disable GPU enhancements. Direct video transcoding needs only the six matching FFmpeg shared libraries. Set `DLSS5_RUNTIME_DIR` to their directory. Still image enhancement requires RTX and NR.
+The workbench falls back to software when the default NVENC encoder is unavailable. You can also select a detected Intel QSV or AMD AMF encoder. Without a recognized RTX adapter or the NR host, the CLI and desktop `--autorun` default to software decoding, `libx265` and NR off. Use `--cpu 1` on any machine to skip GPU detection and disable GPU enhancements. Direct video transcoding needs only the six matching FFmpeg shared libraries. Set `DLSS5_RUNTIME_DIR` to their directory. Still image enhancement requires an available NR backend.
+
+Choose AMD or Intel under **DLSS NR → NR 后端** to enable experimental NR. The workbench remembers the selection. The CLI and desktop `--autorun` accept `--nr-backend amd` or `--nr-backend intel`. Automatic detection never selects these backends. They use separate workers, software decode and SDR RGBA8 with no NVIDIA optical flow, SR, interpolation or forced HDR. Intel prefers Arc 140V and excludes 140T. Third-party components and their models are external. Missing files, unsupported adapters and processing errors fail the job. See the [build and installation guide](docs/experimental-nr.md).
 
 The navigation pane starts collapsed. Use the menu button to expand it. The workbench groups settings into Video, Audio, Picture, Enhancement and DLSS NR tabs. Workbench jobs process the whole video even if an older configuration limited exports to 60 frames. To test a short clip, use `--frames 60` with the CLI or `--autorun`. Drag the divider between the queue and comparison preview to resize them, or toggle the log below the preview. Picture settings can fit an aspect-preserving bounding box or specify one dimension. Video settings include 23.976, 29.97 and 59.94 fps. Interpolation sets the frame rate from its multiplier.
 

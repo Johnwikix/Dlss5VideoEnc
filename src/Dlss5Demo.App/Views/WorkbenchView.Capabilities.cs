@@ -9,7 +9,13 @@ public partial class WorkbenchView
     private readonly CancellationTokenSource _detection = new();
     private bool _updatingAvailability;
     private bool _checkingRife;
-    private bool NrEnabled => EnableNrBox.IsEnabled && EnableNrBox.IsChecked == true;
+    private NrBackend SelectedNrBackend => NrBackendBox.SelectedIndex switch
+    {
+        1 => NrBackend.Amd, 2 => NrBackend.Intel, _ => NrBackend.Nvidia,
+    };
+    private bool Experimental => SelectedNrBackend != NrBackend.Nvidia;
+    private bool CanAddImages => Experimental || EnableNrBox.IsEnabled;
+    private bool NrEnabled => Experimental || EnableNrBox.IsEnabled && EnableNrBox.IsChecked == true;
     private bool InterpolationEnabled => InterpolationModule.IsEnabled && EnableInterpolationBox.IsChecked == true;
 
     private async Task DetectCapabilitiesAsync()
@@ -64,7 +70,7 @@ public partial class WorkbenchView
         _capabilities = caps;
         var names = caps.Adapters.Length == 0 ? "未检测到可用显卡" : string.Join("、", caps.Adapters);
         var missing = new List<string>();
-        if (!caps.HasRtx) missing.Add("DLSS NR");
+        if (!caps.HasRtx) missing.Add("NVIDIA DLSS NR");
         if (!caps.Nvdec) missing.Add("NVDEC");
         if (!caps.Vsr) missing.Add("RTX Video 超分");
         if (!caps.DriverHdr) missing.Add("驱动 HDR");
@@ -120,13 +126,13 @@ public partial class WorkbenchView
             HardwareBox.IsEnabled = hardware;
             UpdateConstraintControls(caps, codec);
             bool rife = InterpolationEnabled && InterpolationBackendBox.SelectedIndex > 0;
-            bool forceHdr = caps.DriverHdr && !rife &&
+            bool forceHdr = !Experimental && caps.DriverHdr && !rife &&
                 !(codec == VideoCodec.H265 && ProfileBox.SelectedIndex == (int)CodecProfile.Main) &&
                 caps.CanEncode(codec, (HardwareBackend)HardwareBox.SelectedIndex, tenBit: true);
             SetChoice(HdrBox, 1, forceHdr);
-            if (!forceHdr && HdrBox.SelectedIndex == 1) HdrBox.SelectedIndex = 0;
-            HdrBox.IsEnabled = !gif;
-            TwoPassBox.IsEnabled = HardwareBox.SelectedIndex == 0 && RateControlBox.SelectedIndex == 1 &&
+            if (!Experimental && !forceHdr && HdrBox.SelectedIndex == 1) HdrBox.SelectedIndex = 0;
+            HdrBox.IsEnabled = !gif && !Experimental;
+            TwoPassBox.IsEnabled = !Experimental && HardwareBox.SelectedIndex == 0 && RateControlBox.SelectedIndex == 1 &&
                 codec is VideoCodec.H264 or VideoCodec.H265;
             EncoderPresetBox.IsEnabled = !gif && codec != VideoCodec.Mpeg4 && HardwareBox.SelectedIndex is 0 or 1;
         }
@@ -140,8 +146,20 @@ public partial class WorkbenchView
         bool available = hardware && runtimeExists;
         SetModule(NrModule, hardware);
         EnableNrBox.IsEnabled = available;
-        AddButton.Content = available ? "添加视频/图片" : "添加视频";
-        QueueEmptyHint.Text = available ? "将视频或图片拖到这里，或点击「添加视频/图片」"
+        NrModule.IsVisible = !Experimental;
+        ExperimentalPanel.IsVisible = Experimental;
+        ExperimentalDecoder.IsVisible = Experimental;
+        DecodeModeBox.IsVisible = !Experimental;
+        SetModule(SuperResolutionModule, !Experimental && caps.Vsr);
+        SetModule(InterpolationModule, !Experimental && caps.CanInterpolate);
+        if (Experimental)
+        {
+            ExperimentalDirectory.Text = ExperimentalNr.DirectoryFor(SelectedNrBackend);
+            ExperimentalStatus.Text = ExperimentalNr.InstallationError(SelectedNrBackend, includeDirectory: false)
+                ?? "已找到组件。开始处理时验证显卡、驱动和模型。";
+        }
+        AddButton.Content = CanAddImages ? "添加视频/图片" : "添加视频";
+        QueueEmptyHint.Text = CanAddImages ? "将视频或图片拖到这里，或点击「添加视频/图片」"
             : "将视频拖到这里，或点击「添加视频」";
         NrUnavailable.IsVisible = !available;
         NrUnavailable.Text = !hardware ? "DLSS NR 和图片增强需要 NVIDIA RTX 显卡及 NR 宿主。"

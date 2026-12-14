@@ -58,7 +58,8 @@
 | 视频转码、音频、滤镜、GIF | CPU 和随包 FFmpeg 库 |
 | H.264、HEVC、AV1 硬件编码 | NVIDIA NVENC、Intel QSV 或 AMD AMF，逐个编码格式检测 |
 | 硬件解码 | NVIDIA NVDEC，自动模式在首帧初始化失败时可回退到 CPU |
-| DLSS NR、图片增强 | NVIDIA RTX、NR 宿主与匹配的运行库，另行检测光流运动矢量及精细匹配 |
+| 实验性 NR、图片增强 | 自行安装 [AMD RX 9060 / 9070 或 Intel Arc 140V / B570 / B580 组件](docs/experimental-nr.md)，仅 SDR 单遍 |
+| NVIDIA DLSS NR、图片增强 | NVIDIA RTX、NR 宿主与匹配的运行库，另行检测光流运动矢量及精细匹配 |
 | RTX Video 超分、强制 HDR | 分别检测 RTX Video 超分和驱动 HDR，强制 HDR 还需支持 10 位输出的编码器，启用 RIFE 时禁用 |
 | 补帧 | 通过 NVIDIA Vulkan 光流试运行，或在 RTX 和 Windows 11 24H2 及以上使用 RIFE 模型和 Windows ML 的 NVIDIA TensorRT RTX 提供程序 |
 
@@ -72,7 +73,9 @@ Windows ML 提供程序在后台继续检测，期间 RIFE 暂时置灰，其他
 
 #### 非 RTX 设备与纯 CPU 转码
 
-工作台按显卡和编码器可用性选择后端。没有可用的 NVENC 时，默认转到 CPU，也可手选检测通过的 Intel QSV 或 AMD AMF。CLI 和应用的 `--autorun` 在未识别 RTX 或缺少 NR 宿主时默认使用软件解码、`libx265` 和关闭 NR。也可以在任意机器指定 `--cpu 1`，跳过显卡探测并禁用 GPU 增强。视频直转只需匹配的六个 FFmpeg 共享库，可通过 `DLSS5_RUNTIME_DIR` 指向该目录。图片增强仍需 RTX 和 NR。
+工作台按显卡和编码器可用性选择后端。没有可用的 NVENC 时，默认转到 CPU，也可手选检测通过的 Intel QSV 或 AMD AMF。CLI 和应用的 `--autorun` 在未识别 RTX 或缺少 NR 宿主时默认使用软件解码、`libx265` 和关闭 NR。也可以在任意机器指定 `--cpu 1`，跳过显卡探测并禁用 GPU 增强。视频直转只需匹配的六个 FFmpeg 共享库，可通过 `DLSS5_RUNTIME_DIR` 指向该目录。图片增强需要可用的 NR 后端。
+
+在工作台「DLSS NR → NR 后端」选择 AMD 或 Intel 即启用实验性 NR，选择会保存。CLI 和应用的 `--autorun` 使用 `--nr-backend amd` 或 `--nr-backend intel`。默认不会自动启用。独立工作进程使用软件解码和 SDR RGBA8，暂停 NVIDIA 光流、超分、补帧及强制 HDR。Intel 优先选择 Arc 140V，不包含 140T。程序不附带第三方组件或其模型，缺件、设备不符或处理失败会报错。详见[构建与安装](docs/experimental-nr.md)。
 
 左侧导航默认收起，点击菜单按钮展开。工作台将设置分为视频、音频、画面、增强和 DLSS NR 五页。工作台始终处理完整视频，旧版的「仅前 60 帧」设置会被忽略。若需试转片段，可在 CLI 或 `--autorun` 中传入 `--frames 60`。拖动队列与对照预览之间的分隔条调整高度，点击「运行日志」折叠或展开日志。画面页可等比限制宽高或只指定宽度或高度。视频页提供 23.976、29.97、59.94 等帧率，补帧时由倍数决定帧率。
 

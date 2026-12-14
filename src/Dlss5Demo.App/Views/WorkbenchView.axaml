@@ -67,6 +67,8 @@
                                     </StackPanel>
                                     <StackPanel Grid.Column="1">
                                         <TextBlock Classes="FieldLabel" Text="视频解码" />
+                                        <TextBlock x:Name="ExperimentalDecoder" Text="软件解码 · 实验性 NR" IsVisible="False"
+                                                   MinHeight="32" Padding="10,6" />
                                         <ComboBox x:Name="DecodeModeBox" SelectedIndex="0"
                                                   AutomationProperties.AutomationId="DecodeMode">
                                             <ComboBoxItem Content="自动 · 优先 NVDEC" />
@@ -368,6 +370,21 @@
                 <TabItem Header="DLSS NR">
                     <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" Padding="2,6,12,4">
                         <StackPanel Spacing="10">
+                            <StackPanel Spacing="4">
+                                <TextBlock Classes="FieldLabel" Text="NR 后端" />
+                                <ComboBox x:Name="NrBackendBox" SelectedIndex="0" AutomationProperties.Name="NR 后端">
+                                    <ComboBoxItem Content="NVIDIA · DLSS NR（默认）" />
+                                    <ComboBoxItem Content="AMD · Radeon RX 9060 / 9070（实验）" />
+                                    <ComboBoxItem Content="Intel · Arc 140V / B570 / B580（实验）" />
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel x:Name="ExperimentalPanel" Spacing="8" IsVisible="False">
+                                <TextBlock x:Name="ExperimentalStatus" TextWrapping="Wrap" />
+                                <TextBlock Text="选中即启用。仅支持 SDR、单遍、软件解码。使用独立进程与后端自带的时序处理，不使用 NVIDIA 光流、超分、补帧或额外权重。Intel 优先选择 140V。" Classes="Caption" TextWrapping="Wrap" />
+                                <TextBlock Text="请只安装可信来源的组件及获准使用的模型。运行库目录" Classes="FieldLabel" />
+                                <SelectableTextBlock x:Name="ExperimentalDirectory" TextWrapping="Wrap" />
+                                <Button Content="重新检查组件" Click="RefreshExperimental_Click" />
+                            </StackPanel>
                             <StackPanel x:Name="NrModule" Classes="ToolCardContent">
                                 <TextBlock Classes="SectionHeader" Text="DLSS NR" />
                                 <TextBlock x:Name="NrUnavailable" Classes="Caption" TextWrapping="Wrap" IsVisible="False" />
