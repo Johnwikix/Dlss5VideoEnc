@@ -227,7 +227,6 @@ public partial class WorkbenchView : UserControl
         target.GifFps = Int(GifFpsBox.Text);
         target.GifMaxColors = Int(GifColorsBox.Text);
         target.GifDitherIndex = GifDitherBox.SelectedIndex;
-        target.FramesLimit = FramesLimitBox.IsChecked == true;
     }
 
     /// <summary>恢复控件状态；索引夹到合法范围、Slider 由控件自身夹取，坏配置不致崩溃。</summary>
@@ -292,7 +291,6 @@ public partial class WorkbenchView : UserControl
         GifFpsBox.Text = settings.GifFps.ToString(CultureInfo.InvariantCulture);
         GifColorsBox.Text = settings.GifMaxColors.ToString(CultureInfo.InvariantCulture);
         Select(GifDitherBox, settings.GifDitherIndex);
-        FramesLimitBox.IsChecked = settings.FramesLimit;
         RefreshNrRuntimes(settings.NrRuntimeId);
         UpdateProcessingOrderHint();
     }
@@ -871,7 +869,7 @@ public partial class WorkbenchView : UserControl
             SuperResolutionScale = CollectSuperResolutionScale(), SuperResolutionQuality = VsrQualityBox.SelectedIndex + 1,
             NrBeforeSuperResolution = NrBeforeSuperResolutionBox.IsChecked == true,
             Dlss = CollectDlssOptions(), Video = videoOptions, VideoEncoder = VideoCodecNames.Encoder(videoOptions),
-            Quality = (int)QualitySlider.Value, MaxFrames = FramesLimitBox.IsChecked == true ? 60 : null,
+            Quality = (int)QualitySlider.Value,
             CopyAudio = videoOptions.AudioCodec != AudioCodec.None, EnablePreviewFrames = true,
             PreviewFramesPerSecond = 60,
         };

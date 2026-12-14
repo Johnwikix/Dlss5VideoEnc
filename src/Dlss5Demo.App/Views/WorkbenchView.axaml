@@ -658,14 +658,13 @@
             </Grid>
         </Grid>
 
-        <Grid Grid.Row="2" RowDefinitions="Auto,Auto" ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="14" RowSpacing="4">
+        <Grid Grid.Row="2" RowDefinitions="Auto,Auto" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14" RowSpacing="4">
             <CheckBox x:Name="OverwriteOutputBox" Content="覆盖上次输出"
                       ToolTip.Tip="成功后替换该项上次生成的同格式文件。取消会另存片段。" />
-            <CheckBox Grid.Column="1" x:Name="FramesLimitBox" Content="仅前 60 帧" />
-            <TextBlock Grid.Column="2" x:Name="StatusText" Text="就绪" Classes="Caption" VerticalAlignment="Center"
+            <TextBlock Grid.Column="1" x:Name="StatusText" Text="就绪" Classes="Caption" VerticalAlignment="Center"
                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Text, RelativeSource={RelativeSource Self}}" />
-            <TextBlock Grid.Column="3" x:Name="QueueStatusText" Classes="Caption" VerticalAlignment="Center" />
-            <ProgressBar Grid.Row="1" Grid.ColumnSpan="4" x:Name="Progress" Height="5" Minimum="0" Maximum="100" />
+            <TextBlock Grid.Column="2" x:Name="QueueStatusText" Classes="Caption" VerticalAlignment="Center" />
+            <ProgressBar Grid.Row="1" Grid.ColumnSpan="3" x:Name="Progress" Height="5" Minimum="0" Maximum="100" />
         </Grid>
     </Grid>
 </UserControl>

@@ -43,7 +43,9 @@ internal static class DirectTranscodeTests
             catch (ArgumentException) { }
         }
         var context = AppSettingsContext.Default.AppSettings;
-        var settings = JsonSerializer.Deserialize("""{"AudioIndex":2,"CodecIndex":1}""", context)!;
+        var settings = JsonSerializer.Deserialize("""{"AudioIndex":2,"CodecIndex":1,"FramesLimit":true}""", context)!;
+        Require(!JsonSerializer.Serialize(settings, context).Contains("\"FramesLimit\""),
+            "The removed workbench frame limit was persisted.");
         Require(settings is { AudioIndex: 2, AudioTrack: 0, CopySubtitles: false, Profile: CodecProfile.Auto, Level: 0, Tier: HevcTier.Auto, GopSize: 0, BFrames: -1 }, "Old audio settings changed.");
         settings.AudioTrack = -1;
         settings.CopySubtitles = true;

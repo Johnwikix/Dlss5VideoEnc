@@ -83,9 +83,6 @@ public sealed class AppSettings
     public int GifMaxColors { get; set; } = 256;
     public int GifDitherIndex { get; set; } = 1;
 
-    // 任务
-    public bool FramesLimit { get; set; }
-
     internal void UpgradeNrPresetDefault()
     {
         // Earlier builds saved Auto even when the user never chose a model.
