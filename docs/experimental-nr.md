@@ -2,28 +2,28 @@
 
 ## 一键自签名 MSIX / Local signed MSIX
 
-从仓库根目录运行 `pwsh -File .\tools\package-three-gpu.ps1`。需要 Windows x64、PowerShell 7.4+、.NET 10 SDK、Visual Studio C++ x64、CMake、Windows SDK 和项目原有 NVIDIA、RIFE 及社区差分依赖。命令下载并核对固定版本的开源后端及 FFmpeg、编译、签名并验证生成的包。默认输出 `dist\ThreeGPU-版本-时间\`。新建目录，不覆盖现有发布包。仅供本地自用，不要重新分发。
+从仓库根目录运行 `pwsh -File .\tools\package-three-gpu.ps1`。默认直接打包仓库 `runtime\` 中已随库（Git LFS）携带的 NVIDIA、AMD 和 Intel 工作进程、全部模型与定制 FFmpeg，输出单文件自用全内置 MSIX 和公钥 CER 到 `dist\ThreeGPU-版本-时间\`。如需重新从上游归档编译 AMD / Intel 工作进程与下载 FFmpeg，可追加 `-RebuildWorkers`（需要 Visual Studio C++ x64、CMake、PowerShell 7.4+ 等）。仅供本地私有自用，不要重新分发。
 
-The package contains the local NVIDIA runtime and the two non-commercial B deltas. The AMD and Intel **workers** are included. Their **models and the AMD HIP modules remain external**, including when imported during a build. A successful build confirms file integrity, not inference on your GPU. The build never installs the application or trusts any certificate. Each invocation creates a new code-signing certificate. Only its public CER is retained. Future builds require separate trust.
+The default package bundles the NVIDIA runtime, the two non-commercial B deltas, AND both AMD and Intel workers with their verified models/HIP modules directly inside `runtime\experimental-nr`. No separate `prepare-three-gpu.ps1` or model import step is required before running on supported NVIDIA, AMD (RX 9060/9070), or Intel (Arc 140V/B570/B580) hardware. You can still override external models at runtime via `DLSS5_EXPERIMENTAL_NR_DIR`. Each invocation creates a new code-signing certificate; only its public CER is retained.
 
 ### 安装前 / Before installation
 
-在交付目录执行下列验证命令。请先通过可信渠道核对公钥证书指纹及包的 SHA256。脚本验证签名、证书匹配、块映射及组件一致性，不替代 Windows 证书信任检查。仅在决定信任自签证书后，由管理员将对应 CER 手工导入本地计算机的「受信任人」存储区，再双击 MSIX 安装。无需导入根证书。安装前核对已安装的同名应用和版本，避免意外更新。参考 [Microsoft 说明](https://learn.microsoft.com/windows/msix/package/create-certificate-package-signing)。
+在交付目录执行下列验证命令（默认校验 CMS 签名、块映射、三种后端、269 个内置 AMD/Intel 模型与 HIP 内核以及 FFmpeg）。请先通过可信渠道核对公钥证书指纹及包的 SHA256。仅在决定信任自签证书后，由管理员将对应 CER 手工导入本地计算机的「受信任人」存储区，再双击 MSIX 或 `Add-AppxPackage` 安装。无需导入根证书。安装前核对已安装的同名应用和版本，避免意外更新。参考 [Microsoft 说明](https://learn.microsoft.com/windows/msix/package/create-certificate-package-signing)。
 
 ```powershell
-.\verify-three-gpu.ps1 -Package .\Dlss5VideoEnc_1.1.2.0_x64.msix
+.\verify-three-gpu.ps1 -Package .\Dlss5VideoEnc_1.1.4.0_x64.msix
 ```
 
 Check the CER fingerprint and package SHA256 independently before deciding whether to trust it. Installation requires the matching public certificate in Local Machine → Trusted People. No trust changes are made automatically.
 
-### 本机自用的离线目录 / Private offline folder
+### 外置或重建模型 / External override or worker rebuild
 
-仅在获准使用相应数据的机器上执行。公开下载并不表示获准分发。模型、内核和噪声表保留在 MSIX 旁的 `LocalAssets`，不得上传、提交或转发整个目录。已有此目录的用户只需执行第二组命令，准备时无需 Python 或联网。
+如需重新从上游构建工作进程并导入本地归档，可运行 `pwsh -File .\tools\package-three-gpu.ps1 -RebuildWorkers`（配合 `-AmdAssets` / `-IntelAssets` / `-FetchIntelHt`）。若已设置 `DLSS5_EXPERIMENTAL_NR_DIR`，运行时将严格使用该外部目录中的模型，不再静默回退到包内模型。
 
-For local use only, subject to the applicable terms. Public availability does not grant redistribution rights. The following build uses the author's [AMD 0.46 Magpie download](https://gofile.io/d/Iyyz2tLc) and two public HT files. Python 3.11+ and NumPy (tested with 1.26.4) are required only during conversion. The worker does not load Python.
+For local use only, subject to the applicable terms. Public availability does not grant redistribution rights. The `-RebuildWorkers` flow uses the author's [AMD 0.46 Magpie download](https://gofile.io/d/Iyyz2tLc) and two public HT files. Python 3.11+ and NumPy (tested with 1.26.4) are required only during conversion. The worker does not load Python.
 
 ```powershell
-pwsh -File .\tools\package-three-gpu.ps1 -Version 1.1.3.0 -LocalAssets -AmdAssets 'D:\NR\Magpie-DLSS5-AMD-0.46.zip' -FetchIntelHt
+pwsh -File .\tools\package-three-gpu.ps1 -RebuildWorkers -Version 1.1.4.0 -LocalAssets -AmdAssets 'D:\NR\Magpie-DLSS5-AMD-0.46.zip' -FetchIntelHt
 ```
 
 在生成的目录内运行下列命令。第一行检查包、CER 和 269 个外置文件并预置到当前用户目录。可以重复执行。只想校验交付目录时加 `-VerifyOnly`。仅在独立核对指纹并按上节手工授信后执行第二行。已安装较旧同发布者版本时将升级，版本相同则保留。脚本不授信、不降级、不覆盖已有的不同资源。
@@ -56,7 +56,7 @@ For one command including local import, pass the same `-AmdAssets`, `-IntelAsset
 
 
 
-工作台进入 **DLSS NR → NR 后端**。选择 AMD 或 Intel 后即启用并保存。切回 NVIDIA 恢复原有 NR 开关和增强配置。按钮「重新检查组件」检查文件存在性。首次运行才会验证设备、驱动、模型和图形接口。自动选择和旧设置不会启用社区后端。只使用可信的工作进程与获准使用的权重，本项目不提供模型提取、下载或再分发。工作进程具有当前用户权限，独立进程用于隔离崩溃，不提供安全沙箱。
+工作台进入 **DLSS NR → NR 后端**。选择 AMD 或 Intel 后即启用并保存。切回 NVIDIA 恢复原有 NR 开关和增强配置。随包和仓库 `runtime\experimental-nr` 已直接内置工作进程和模型；设置 `DLSS5_EXPERIMENTAL_NR_DIR` 或在数据目录 `experimental-nr` 放入完整资产时可覆盖默认模型。按钮「重新检查组件」检查文件存在性。首次运行才会验证设备、驱动、模型和图形接口。自动选择和旧设置不会启用社区后端。工作进程具有当前用户权限，独立进程用于隔离崩溃，不提供安全沙箱。
 
 Both workers run locally on Windows x64. Select a backend explicitly in the workbench or pass `--nr-backend amd` or `--nr-backend intel`. The NVIDIA switch controls NVIDIA only. A failed experimental job never silently switches to another backend. External executables run with your permissions. Use trusted binaries, shaders and legally obtained assets only. Neither upstream's source license grants rights to the models.
 
@@ -106,16 +106,16 @@ Copy-Item "$out\intel" $env:DLSS5_EXPERIMENTAL_NR_DIR -Recurse
 
 ## 使用和验收 / Usage and verification
 
-`DLSS5_EXPERIMENTAL_NR_DIR` 指向包含 `amd` 或 `intel` 子目录的根目录。上面设置的环境变量仅在当前 PowerShell 及其子进程有效。未设置时使用应用数据目录下的 `experimental-nr`，可在工作台复制实际路径。应用发布包不含这些可选组件。
+`DLSS5_EXPERIMENTAL_NR_DIR` 可选指向外部包含 `amd` 或 `intel` 子目录的根目录（设为空目录时不会回退到内置模型）。未设置时优先使用应用数据目录下已完整准备的 `experimental-nr`，否则自动使用随程序内置的 `runtime\experimental-nr`。
 
 ```powershell
 dotnet run --project src/Dlss5Demo.Cli -- .\clip.mp4 --nr-backend amd --encoder libx264 --frames 12 --output .\amd.mp4
 dotnet run --project src/Dlss5Demo.App -- --autorun .\input.png .\intel.png --nr-backend intel
 dotnet run --project tests/Dlss5Demo.Tests -- --experimental-nr
-pwsh -File .\tools\test-three-gpu.ps1 -Package 'D:\NR\Dlss5VideoEnc_1.1.3.0_x64.msix' -LocalAssets -Nvidia
+pwsh -File .\tools\test-three-gpu.ps1 -Package 'dist\ThreeGPU-1.1.4.0-AllInOne\Dlss5VideoEnc_1.1.4.0_x64.msix' -Nvidia
 ```
 
-最后一条在 NVIDIA 测试机上检查本机自用目录，覆盖缺件、重复准备、模型加载、A/B 转码和补帧。AMD 或 Intel 测试机可去掉 `-Nvidia` 并传入 `-TestDevice amd` 或 `-TestDevice intel`，此时指定设备必须完成实际视频处理。Use `-TestDevice` to require real processing on the selected device. A skipped device is not a successful inference test.
+最后一条在 NVIDIA 测试机上检查全内置 MSIX，覆盖内置 Intel 模型校验、A/B 转码、补帧，以及内置 AMD/Intel 模型在非对应显卡上的设备提示和 `DLSS5_EXPERIMENTAL_NR_DIR` 空目录拦截。AMD 或 Intel 测试机可去掉 `-Nvidia` 并传入 `-TestDevice amd` 或 `-TestDevice intel`，此时指定设备必须完成实际视频处理。Use `-TestDevice` to require real processing on the selected device. A skipped device is not a successful inference test.
 
 只接收 SDR 图片或偶数宽高的 SDR 视频。先软件解码，再交换同尺寸 RGBA8 帧，后续缩放、编码与音轨处理沿用 Core。透明 PNG 恢复源 alpha。不能同时使用 `--cpu 1`、`--nr 0`、NVDEC、强制 HDR、两遍编码、超分、补帧或 NVIDIA NR 专属参数。不会使用 NVIDIA 光流、CUDA 时域修正或用户的 A/B 差分。每个源一个工作进程，等待启动、单帧响应或排空超时为 120 秒。失败时清理未完成输出，取消遵循工作台已有可播放片段规则。
 

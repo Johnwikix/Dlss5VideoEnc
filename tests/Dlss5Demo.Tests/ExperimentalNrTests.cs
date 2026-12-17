@@ -55,6 +55,95 @@ internal static class ExperimentalNrTests
         }
     }
 
+    internal static void Resolution()
+    {
+        string root = Directory.CreateTempSubdirectory("experimental-nr-resolve-").FullName;
+        try
+        {
+            static void Touch(string path)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllBytes(path, []);
+            }
+            static void SeedWorkers(string dir, NrBackend backend)
+            {
+                string[] files = backend == NrBackend.Amd
+                    ? ["nr-worker.exe", "LmxxfNrRuntime.dll", "shaders/native_codec_encode.hlsl", "shaders/native_codec_decode.hlsl"]
+                    : ["nr-worker.exe", "libxmx.dll", "gemm_coopmat.spv"];
+                foreach (var file in files) Touch(Path.Combine(dir, file));
+            }
+            static void SeedAssets(string dir, NrBackend backend)
+            {
+                if (backend == NrBackend.Intel)
+                    Touch(Path.Combine(dir, "mlxw/dlssnr-logical.safetensors"));
+                else
+                {
+                    Touch(Path.Combine(dir, "native-game-tiled-assets/HIP/SHA256SUMS"));
+                    Touch(Path.Combine(dir, "native-game-tiled-assets/noise.f32"));
+                    Touch(Path.Combine(dir, "native-game-tiled-assets/block0-ffn.f16"));
+                }
+            }
+
+            string baseDir = Path.Combine(root, "app");
+            string runtimeDir = Path.Combine(baseDir, "runtime");
+            string dataDir = Path.Combine(root, "data");
+            string envDir = Path.Combine(root, "env");
+            Directory.CreateDirectory(runtimeDir);
+            Directory.CreateDirectory(dataDir);
+            Directory.CreateDirectory(envDir);
+
+            // 1. Bundled workers + models under runtimeDir\experimental-nr\{amd,intel}
+            foreach (var backend in new[] { NrBackend.Amd, NrBackend.Intel })
+            {
+                string vendor = backend.ToString().ToLowerInvariant();
+                string bundled = Path.Combine(runtimeDir, "experimental-nr", vendor);
+                SeedWorkers(bundled, backend);
+                SeedAssets(bundled, backend);
+                string actualDir = ExperimentalNr.ResolveDirectory(backend, null, dataDir, baseDir, runtimeDir);
+                string actualBin = ExperimentalNr.ResolveBinaryDirectory(backend, null, dataDir, baseDir, runtimeDir);
+                if (!string.Equals(actualDir, Path.GetFullPath(bundled), StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(actualBin, Path.GetFullPath(bundled), StringComparison.OrdinalIgnoreCase))
+                    throw new Exception($"Bundled {backend} resolution failed: dir={actualDir} bin={actualBin}");
+
+                // 3. Complete external dataDir overrides bundled models while signed bundled workers still win.
+                string extVendor = Path.Combine(dataDir, "experimental-nr", vendor);
+                SeedAssets(extVendor, backend);
+                string overDir = ExperimentalNr.ResolveDirectory(backend, null, dataDir, baseDir, runtimeDir);
+                string overBin = ExperimentalNr.ResolveBinaryDirectory(backend, null, dataDir, baseDir, runtimeDir);
+                if (!string.Equals(overDir, Path.GetFullPath(extVendor), StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(overBin, Path.GetFullPath(bundled), StringComparison.OrdinalIgnoreCase))
+                    throw new Exception($"External override failed for {backend}: dir={overDir} bin={overBin}");
+
+                // 4. Explicit envRoot pointing to an empty directory must NOT fall back to bundled models.
+                string envResolved = ExperimentalNr.ResolveDirectory(backend, envDir, dataDir, baseDir, runtimeDir);
+                string expectedEnv = Path.GetFullPath(Path.Combine(envDir, vendor));
+                if (!string.Equals(envResolved, expectedEnv, StringComparison.OrdinalIgnoreCase))
+                    throw new Exception($"Explicit env override fell back for {backend}: {envResolved}");
+            }
+
+            // 2. Dev repo lookup (allowRepoLookup=true) finds repo\runtime\experimental-nr when bin\runtime has none.
+            string repoRoot = Path.Combine(root, "repo");
+            string repoBin = Path.Combine(repoRoot, "src", "App", "bin", "x64", "Release");
+            string repoBinRuntime = Path.Combine(repoBin, "runtime");
+            Directory.CreateDirectory(repoBinRuntime);
+            Touch(Path.Combine(repoRoot, "Dlss5VideoEnc.sln"));
+            string repoIntel = Path.Combine(repoRoot, "runtime", "experimental-nr", "intel");
+            SeedWorkers(repoIntel, NrBackend.Intel);
+            SeedAssets(repoIntel, NrBackend.Intel);
+
+            string devDir = ExperimentalNr.ResolveDirectory(NrBackend.Intel, null, Path.Combine(root, "empty-data"), repoBin, repoBinRuntime, allowRepoLookup: true);
+            string devBin = ExperimentalNr.ResolveBinaryDirectory(NrBackend.Intel, null, Path.Combine(root, "empty-data"), repoBin, repoBinRuntime, allowRepoLookup: true);
+            if (!string.Equals(devDir, Path.GetFullPath(repoIntel), StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(devBin, Path.GetFullPath(repoIntel), StringComparison.OrdinalIgnoreCase))
+                throw new Exception($"Dev repo lookup failed: dir={devDir} bin={devBin}");
+
+            string isolatedDir = ExperimentalNr.ResolveDirectory(NrBackend.Intel, null, Path.Combine(root, "empty-data"), repoBin, repoBinRuntime, allowRepoLookup: false);
+            if (string.Equals(isolatedDir, Path.GetFullPath(repoIntel), StringComparison.OrdinalIgnoreCase))
+                throw new Exception("Isolated lookup leaked to repo runtime");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     internal static async Task RunAsync()
     {
         string root = Directory.CreateTempSubdirectory("experimental-nr-").FullName;

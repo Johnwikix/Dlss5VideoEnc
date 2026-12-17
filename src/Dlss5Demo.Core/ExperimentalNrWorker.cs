@@ -7,18 +7,123 @@ public enum NrBackend { Nvidia, Amd, Intel }
 
 public static class ExperimentalNr
 {
-    public static string DirectoryFor(NrBackend backend)
+    private static bool AllowRepoLookup =>
+        !DemoPaths.IsPackaged && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DLSS5_RUNTIME_DIR"));
+
+    private static string? EnvRoot => Environment.GetEnvironmentVariable("DLSS5_EXPERIMENTAL_NR_DIR");
+
+    private static string VendorFolder(NrBackend backend) => backend.ToString().ToLowerInvariant();
+
+    public static string DirectoryFor(NrBackend backend) =>
+        ResolveDirectory(backend, EnvRoot, DemoPaths.DataDir, AppContext.BaseDirectory, DemoPaths.RuntimeDir, AllowRepoLookup);
+
+    internal static string BinaryDirectory(NrBackend backend) =>
+        ResolveBinaryDirectory(backend, EnvRoot, DemoPaths.DataDir, AppContext.BaseDirectory, DemoPaths.RuntimeDir, AllowRepoLookup);
+
+    public static bool UsesBundledAssets(NrBackend backend)
     {
-        string? root = Environment.GetEnvironmentVariable("DLSS5_EXPERIMENTAL_NR_DIR");
-        if (string.IsNullOrWhiteSpace(root)) root = Path.Combine(DemoPaths.DataDir, "experimental-nr");
-        return Path.Combine(Path.GetFullPath(root), backend.ToString().ToLowerInvariant());
+        if (backend == NrBackend.Nvidia) return false;
+        string resolved = Path.GetFullPath(DirectoryFor(backend));
+        if (MissingAssetFile(resolved, backend) != null) return false;
+        foreach (string candidate in BundledDirectories(backend, AppContext.BaseDirectory, DemoPaths.RuntimeDir, AllowRepoLookup))
+        {
+            if (string.Equals(resolved, Path.GetFullPath(candidate), StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
-    internal static string BinaryDirectory(NrBackend backend)
+    internal static string ResolveDirectory(
+        NrBackend backend,
+        string? envRoot,
+        string dataDir,
+        string baseDir,
+        string runtimeDir,
+        bool allowRepoLookup = false)
     {
-        var bundled = Path.Combine(AppContext.BaseDirectory, "experimental-nr", backend.ToString().ToLowerInvariant());
-        // A signed package always executes its own workers, never an EXE alongside external weights.
-        return Directory.Exists(bundled) ? bundled : DirectoryFor(backend);
+        string vendor = VendorFolder(backend);
+        string? configured = envRoot?.Trim().Trim('"');
+        if (!string.IsNullOrWhiteSpace(configured))
+            return Path.Combine(Path.GetFullPath(configured), vendor);
+
+        string external = Path.Combine(Path.GetFullPath(dataDir), "experimental-nr", vendor);
+        if (backend == NrBackend.Nvidia) return external;
+        if (MissingAssetFile(external, backend) == null) return external;
+
+        foreach (string candidate in BundledDirectories(backend, baseDir, runtimeDir, allowRepoLookup))
+        {
+            if (MissingAssetFile(candidate, backend) == null)
+                return Path.GetFullPath(candidate);
+        }
+        return external;
+    }
+
+    internal static string ResolveBinaryDirectory(
+        NrBackend backend,
+        string? envRoot,
+        string dataDir,
+        string baseDir,
+        string runtimeDir,
+        bool allowRepoLookup = false)
+    {
+        if (backend != NrBackend.Nvidia)
+        {
+            foreach (string candidate in BundledDirectories(backend, baseDir, runtimeDir, allowRepoLookup))
+            {
+                if (HasWorkerFiles(candidate, backend))
+                    return Path.GetFullPath(candidate);
+            }
+        }
+        string vendor = VendorFolder(backend);
+        string? configured = envRoot?.Trim().Trim('"');
+        string root = !string.IsNullOrWhiteSpace(configured)
+            ? configured
+            : Path.Combine(dataDir, "experimental-nr");
+        return Path.Combine(Path.GetFullPath(root), vendor);
+    }
+
+    private static IEnumerable<string> BundledDirectories(NrBackend backend, string baseDir, string runtimeDir, bool allowRepoLookup)
+    {
+        string vendor = VendorFolder(backend);
+        yield return Path.Combine(baseDir, "experimental-nr", vendor);
+        yield return Path.Combine(runtimeDir, "experimental-nr", vendor);
+        if (!allowRepoLookup) yield break;
+        for (var current = new DirectoryInfo(Path.GetFullPath(baseDir)); current != null; current = current.Parent)
+        {
+            if (File.Exists(Path.Combine(current.FullName, "Dlss5VideoEnc.sln")))
+            {
+                yield return Path.Combine(current.FullName, "runtime", "experimental-nr", vendor);
+                yield break;
+            }
+        }
+    }
+
+    private static string? MissingWorkerFile(string binaryDir, NrBackend backend)
+    {
+        string[] workerFiles = backend == NrBackend.Amd
+            ? ["nr-worker.exe", "LmxxfNrRuntime.dll", "shaders/native_codec_encode.hlsl", "shaders/native_codec_decode.hlsl"]
+            : ["nr-worker.exe", "libxmx.dll", "gemm_coopmat.spv"];
+        foreach (var file in workerFiles)
+            if (!File.Exists(Path.Combine(binaryDir, file))) return file;
+        return null;
+    }
+
+    private static bool HasWorkerFiles(string binaryDir, NrBackend backend) =>
+        MissingWorkerFile(binaryDir, backend) == null;
+
+    private static string? MissingAssetFile(string assetDir, NrBackend backend)
+    {
+        if (backend == NrBackend.Intel)
+        {
+            const string model = "mlxw/dlssnr-logical.safetensors";
+            return File.Exists(Path.Combine(assetDir, model)) ? null : model;
+        }
+        const string assets = "native-game-tiled-assets";
+        foreach (var file in new[] { "HIP/SHA256SUMS", "noise.f32" })
+            if (!File.Exists(Path.Combine(assetDir, assets, file))) return $"{assets}/{file}";
+        if (!File.Exists(Path.Combine(assetDir, assets, "block0-ffn.f16")) && !File.Exists(Path.Combine(assetDir, assets, "block0-ffn.f32")))
+            return $"{assets}/block0-ffn.f16 或 .f32";
+        return null;
     }
 
     public static string? InstallationError(NrBackend backend, bool includeDirectory = true)
@@ -27,21 +132,10 @@ public static class ExperimentalNr
         string root = DirectoryFor(backend), binary = BinaryDirectory(backend);
         string Missing(string item, string directory) =>
             $"实验性 {(backend == NrBackend.Amd ? "AMD" : "Intel")} NR 缺少 {item}" + (includeDirectory ? $"，请检查 {directory}" : "");
-        string[] workerFiles = backend == NrBackend.Amd
-            ? ["nr-worker.exe", "LmxxfNrRuntime.dll", "shaders/native_codec_encode.hlsl", "shaders/native_codec_decode.hlsl"]
-            : ["nr-worker.exe", "libxmx.dll", "gemm_coopmat.spv"];
-        foreach (var file in workerFiles)
-            if (!File.Exists(Path.Combine(binary, file))) return Missing(file, binary);
-        if (backend == NrBackend.Intel)
-        {
-            const string model = "mlxw/dlssnr-logical.safetensors";
-            return File.Exists(Path.Combine(root, model)) ? null : Missing(model, root);
-        }
-        const string assets = "native-game-tiled-assets";
-        foreach (var file in new[] { "HIP/SHA256SUMS", "noise.f32" })
-            if (!File.Exists(Path.Combine(root, assets, file))) return Missing($"{assets}/{file}", root);
-        if (!File.Exists(Path.Combine(root, assets, "block0-ffn.f16")) && !File.Exists(Path.Combine(root, assets, "block0-ffn.f32")))
-            return Missing($"{assets}/block0-ffn.f16 或 .f32", root);
+        if (MissingWorkerFile(binary, backend) is { } missingWorker)
+            return Missing(missingWorker, binary);
+        if (MissingAssetFile(root, backend) is { } missingAsset)
+            return Missing(missingAsset, root);
         return null;
     }
 

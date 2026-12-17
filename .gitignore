@@ -11,18 +11,12 @@
 *.lib
 *.pdb
 
-# Local runtime, logs and user-provided NVIDIA binaries
-runtime/*.exe
-runtime/*.txt
-runtime/*.dll
-runtime/*/*.dll
-runtime/**/*.dll
+# Local logs and mods overrides (runtime binaries & models are tracked via Git LFS)
 runtime/*.log
 runtime/*.pdb
 mods/*.dll
 mods/**/*.dll
 mods/nr_weights/
-runtime/nr_weights/
 
 # Local SDK checkout (headers/libs are downloaded separately for native builds)
 third_party/
@@ -46,8 +40,7 @@ bin/
 obj/
 *.user
 
-# RIFE 权重与本地缓存
-runtime/*.onnx
+# 本地缓存
 runtime/Cache/
 .qa/
 

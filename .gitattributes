@@ -61,3 +61,20 @@
 #*.PDF   diff=astextplain
 #*.rtf   diff=astextplain
 #*.RTF   diff=astextplain
+
+# Preserve exact bytes for hash-verified manifests and weight metadata
+runtime/nr_weights/** -text
+runtime/experimental-nr/amd/native-game-tiled-assets/** -text
+runtime/experimental-nr/amd/HIP-SHA256SUMS -text
+runtime/experimental-nr/amd/original-files.txt -text
+
+# Git LFS for runtime binaries, native hosts, FFmpeg, and NR/RIFE models
+runtime/**/*.dll filter=lfs diff=lfs merge=lfs -text
+runtime/**/*.exe filter=lfs diff=lfs merge=lfs -text
+runtime/**/*.onnx filter=lfs diff=lfs merge=lfs -text
+runtime/**/*.diff filter=lfs diff=lfs merge=lfs -text
+runtime/**/*.safetensors filter=lfs diff=lfs merge=lfs -text
+runtime/**/*.f16 filter=lfs diff=lfs merge=lfs -text
+runtime/**/*.f32 filter=lfs diff=lfs merge=lfs -text
+runtime/**/*.hsaco filter=lfs diff=lfs merge=lfs -text
+runtime/**/*.spv filter=lfs diff=lfs merge=lfs -text

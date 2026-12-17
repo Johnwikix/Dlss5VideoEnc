@@ -381,7 +381,7 @@
                             <StackPanel x:Name="ExperimentalPanel" Spacing="8" IsVisible="False">
                                 <TextBlock x:Name="ExperimentalStatus" TextWrapping="Wrap" />
                                 <TextBlock Text="选中即启用。仅支持 SDR、单遍、软件解码。使用独立进程与后端自带的时序处理，不使用 NVIDIA 光流、超分、补帧或额外权重。Intel 优先选择 140V。" Classes="Caption" TextWrapping="Wrap" />
-                                <TextBlock Text="请只安装可信来源的组件及获准使用的模型。运行库目录" Classes="FieldLabel" />
+                                <TextBlock Text="组件与模型目录（可用 DLSS5_EXPERIMENTAL_NR_DIR 覆盖）" Classes="FieldLabel" />
                                 <SelectableTextBlock x:Name="ExperimentalDirectory" TextWrapping="Wrap" />
                                 <Button Content="重新检查组件" Click="RefreshExperimental_Click" />
                             </StackPanel>

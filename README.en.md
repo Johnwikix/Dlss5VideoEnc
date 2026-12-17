@@ -37,23 +37,21 @@
 
 ## 📥 Download & Install
 
-### One-command, self-signed MSIX with three GPU backends
+### One-command, self-signed all-in-one MSIX for three GPU backends
 
-Run `pwsh -File .\tools\package-three-gpu.ps1` from the repository root on Windows x64. The command checks pinned dependencies, builds the AMD and Intel workers, stages the existing NVIDIA runtime, signs and verifies a local package, and writes the MSIX and public CER to a fresh `dist\ThreeGPU-version-time\` folder. It does not install the app, trust certificates or retain the signing key.
+Run `pwsh -File .\tools\package-three-gpu.ps1` from the repository root on Windows x64. By default it packages the NVIDIA, AMD and Intel workers, all verified models/HIP modules and the pinned `fruc_vulkan` FFmpeg already tracked under `runtime\` (via Git LFS), producing a self-contained MSIX and public CER in `dist\ThreeGPU-version-time\` with signing and integrity checks. It does not install the app, trust certificates or retain the signing key.
 
-This requires the project's NVIDIA dependencies and Windows development tools. The AMD HIP modules and the AMD and Intel models stay external. Use `-AmdAssets` and `-IntelAssets` to import authorized local files and `-RequireModels` to fail if unavailable. The two NVIDIA B deltas are non-commercial only. See [dependencies, external models and verification](docs/experimental-nr.md).
-
-For an authorized private offline copy, add `-LocalAssets -AmdAssets 'D:\NR\Magpie-DLSS5-AMD-0.46.zip' -FetchIntelHt`. Run `pwsh -File .\prepare-three-gpu.ps1` in that delivery folder to verify and stage 269 files before installation. After manually trusting the matching public certificate, add `-Install` to install or update the app. Do not redistribute the folder.
+To install, verify the `.cer` fingerprint independently, import the `.cer` into Local Machine → Trusted People, and install the `.msix`. No separate `prepare-three-gpu.ps1` or model import step is needed before running on supported NVIDIA, AMD (RX 9060 / 9070) or Intel (Arc 140V / B570 / B580) GPUs. The two NVIDIA B deltas are non-commercial only, and this all-in-one package is for private/local use only (do not redistribute). Pass `-RebuildWorkers` if you want to re-download and recompile workers from upstream archives; see [dependencies and verification](docs/experimental-nr.md).
 
 <div align="center">
 
 | [ZIP / folder release](https://github.com/Johnwikix/Dlss5VideoEnc/releases/latest) | [MSIX package](https://github.com/Johnwikix/Dlss5VideoEnc/releases/latest) |
 | :---: | :---: |
-| Portable, ships .NET, FFmpeg, NR / VSR runtimes and RIFE models; logs and settings live next to the app, redirectable with `DLSS5_DATA_DIR` | The exact same payload, installable with `Add-AppxPackage` after signing; data is redirected to the MSIX private LocalCache |
+| Portable, ships .NET, FFmpeg, NVIDIA / AMD / Intel NR & VSR runtimes, all models and RIFE; logs and settings live next to the app, redirectable with `DLSS5_DATA_DIR` | The exact same all-in-one payload, installable with `Add-AppxPackage` after signing; data is redirected to the MSIX private LocalCache |
 
 </div>
 
-Both editions are produced by `tools\package.ps1` as a complete `win-x64` payload in a timestamped `dist\` folder. If no prebuilt package is published, follow the Build section below. NVIDIA runtimes, FFmpeg shared libraries and ONNX models under `runtime\` are large and license-restricted, so **they are not tracked in Git** — fetch them as described in "Runtime & Model Preparation".
+Both editions are produced by `tools\package.ps1` as a complete `win-x64` payload in a timestamped `dist\` folder. In this private repository, binary runtimes, FFmpeg shared libraries and models under `runtime\` are tracked with **Git LFS** — run `git lfs pull` after cloning to build, run or package directly, or refresh them via "Runtime & Model Preparation" below.
 
 Unsigned MSIX packages require a trusted signature. Use `-CreateTestCertificate`, then import the `.cer` into Trusted Root Certification Authorities before installing.
 
@@ -66,7 +64,7 @@ The workbench detects adapters and opens hardware encoders for each codec at sta
 | Video conversion, audio, filters, GIF | CPU and the bundled FFmpeg libraries |
 | H.264, HEVC, AV1 hardware encoding | NVIDIA NVENC, Intel QSV or AMD AMF, checked per codec |
 | Hardware decoding | NVIDIA NVDEC. Auto can fall back to CPU at the first frame. |
-| Experimental NR and still images | [Install the AMD RX 9060 / 9070 or Intel Arc 140V / B570 / B580 components](docs/experimental-nr.md) separately. Single-pass SDR only. |
+| Experimental NR and still images | Optional [AMD RX 9060 / 9070 or Intel Arc 140V / B570 / B580](docs/experimental-nr.md) (workers & models are bundled in `runtime\experimental-nr`, overridable via `DLSS5_EXPERIMENTAL_NR_DIR`). Single-pass SDR only. |
 | NVIDIA DLSS NR and still images | NVIDIA RTX, NR host and a compatible runtime. Motion guidance and fine matching are checked separately. |
 | RTX Video super resolution and forced HDR | Separate RTX Video and driver checks. Forced HDR also needs a 10-bit encoder and is disabled with RIFE. |
 | Interpolation | A successful NVIDIA Vulkan optical flow trial, or RTX on Windows 11 24H2 or later with the RIFE model and the Windows ML NVIDIA TensorRT RTX provider |
@@ -83,7 +81,7 @@ RIFE stays disabled during the background Windows ML provider check. Other featu
 
 The workbench falls back to software when the default NVENC encoder is unavailable. You can also select a detected Intel QSV or AMD AMF encoder. Without a recognized RTX adapter or the NR host, the CLI and desktop `--autorun` default to software decoding, `libx265` and NR off. Use `--cpu 1` on any machine to skip GPU detection and disable GPU enhancements. Direct video transcoding needs only the six matching FFmpeg shared libraries. Set `DLSS5_RUNTIME_DIR` to their directory. Still image enhancement requires an available NR backend.
 
-Choose AMD or Intel under **DLSS NR → NR 后端** to enable experimental NR. The workbench remembers the selection. The CLI and desktop `--autorun` accept `--nr-backend amd` or `--nr-backend intel`. Automatic detection never selects these backends. They use separate workers, software decode and SDR RGBA8 with no NVIDIA optical flow, SR, interpolation or forced HDR. Intel prefers Arc 140V and excludes 140T. Third-party components and their models are external. Missing files, unsupported adapters and processing errors fail the job. See the [build and installation guide](docs/experimental-nr.md).
+Choose AMD or Intel under **DLSS NR → NR 后端** to enable experimental NR. The workbench remembers the selection. The CLI and desktop `--autorun` accept `--nr-backend amd` or `--nr-backend intel`. Automatic detection never selects these backends. They use separate workers, software decode and SDR RGBA8 with no NVIDIA optical flow, SR, interpolation or forced HDR. Intel prefers Arc 140V and excludes 140T. Both workers and their verified models are bundled under `runtime\experimental-nr` (and can be overridden with `DLSS5_EXPERIMENTAL_NR_DIR`); unsupported adapters and processing errors fail the job. See the [experimental NR guide](docs/experimental-nr.md).
 
 The navigation pane starts collapsed. Use the menu button to expand it. The workbench groups settings into Video, Audio, Picture, Enhancement and DLSS NR tabs. Workbench jobs process the whole video even if an older configuration limited exports to 60 frames. To test a short clip, use `--frames 60` with the CLI or `--autorun`. Drag the divider between the queue and comparison preview to resize them, or toggle the log below the preview. Picture settings can fit an aspect-preserving bounding box or specify one dimension. Video settings include 23.976, 29.97 and 59.94 fps. Interpolation sets the frame rate from its multiplier.
 
@@ -273,7 +271,14 @@ From left to right: main window with the DLSS NR panel and live side-by-side pre
 
 ### Runtime & Model Preparation
 
-Before packaging, obtain `Optional-Model-Weights.zip` from [OptiScaler-F5 v0.1.42](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42) (SHA-256 `4e3fa7258767ba786345cc7d254ca9cdf3f42c873a00db09e20d4eeffbeeb8ec`). Extract the complete `nr_weights` directory under the repository's `mods` folder, including the original README and checksum list. The packager also accepts `runtime/nr_weights` and prefers it when it contains the upstream checksum list. The files stay outside Git.
+In this private repository, binary runtimes and models are tracked directly under `runtime\` using Git LFS (run `git lfs pull` after cloning):
+
+- Pinned `fruc_vulkan` FFmpeg (`ffmpeg.exe`, `ffprobe.exe` and 7 shared DLLs)
+- NVIDIA DLSS NR runtime, native hosts (`dlssnr_host_v2.dll` / `vsr_host.dll` / `nvngx_vsr.dll` / `vsr_encoder.dll` / `driver_hdr_host.dll`) and both community Preset B deltas (`runtime\nr_weights\`)
+- RIFE 4.25 Lite / Full ONNX models
+- AMD / Intel experimental NR workers, shaders and 269 SHA-256-verified models / HIP kernels (`runtime\experimental-nr\`)
+
+To refresh these assets manually from upstream releases, you can still use the helper scripts below (`Optional-Model-Weights.zip` from [OptiScaler-F5 v0.1.42](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42), SHA-256 `4e3fa7258767ba786345cc7d254ca9cdf3f42c873a00db09e20d4eeffbeeb8ec`):
 
 ```powershell
 # Pinned FFmpeg EXE and DLLs into the runtime root (or pass -ArchivePath for an already downloaded ZIP)
@@ -395,8 +400,8 @@ This repository **does not ship a project-level open-source license file**; conf
 - **Preferences & logs**: packaged / MSIX runs redirect to `%LOCALAPPDATA%\Dlss5VideoEnc` (MSIX maps this to the package's private LocalCache); ZIP and development runs write to the program folder and `runtime\`. `DLSS5_DATA_DIR` overrides the location
 - **Settings**: `settings.json` stores the NR toggle, temporal options, model preset, NR runtime ID (a relative path), and window / UI choices. Input / output paths are never persisted or restored from legacy settings
 - **Logs**: `logs\app-*.log`, with optional per-stage profiling via `DLSS5_PROFILE=1`; `runtime\*.log` are host logs
-- **Caches**: ONNX / TensorRT compilation caches follow the data directory; `runtime\Cache\` is Git-ignored
-- **Runtimes & models**: NR DLLs, FFmpeg shared libraries, host DLLs and ONNX models under `runtime\` are Git-ignored and must be fetched as described in "Runtime & Model Preparation". Moving the entire release folder does not invalidate saved NR runtime IDs
+- **Caches**: ONNX / TensorRT compilation caches follow the data directory; `runtime\Cache\` and `runtime\*.log` are Git-ignored
+- **Runtimes & models**: binary runtimes, FFmpeg shared libraries, host DLLs and all three GPU model sets under `runtime\` are tracked with Git LFS in this private repository (`git lfs pull` restores them on clone, or refresh via "Runtime & Model Preparation"). Moving the entire release folder does not invalidate saved NR runtime IDs
 
 ## 📚 Design & Validation Documents
 

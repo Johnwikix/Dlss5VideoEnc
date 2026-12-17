@@ -37,23 +37,21 @@
 
 ## 📥 下载与安装
 
-### 一键生成三家 GPU 后端的自签名 MSIX
+### 一键生成全内置三家 GPU 后端的自签名 MSIX
 
-在 Windows x64 项目根目录运行 `pwsh -File .\tools\package-three-gpu.ps1`。命令校验固定依赖、编译 AMD 与 Intel 工作进程、生成含原有 NVIDIA 运行库的本地自用包，并进行签名和完整性验证。新包和公钥位于 `dist\ThreeGPU-版本-时间\`。不会安装应用、信任证书或保留签名私钥。
+在 Windows x64 项目根目录运行 `pwsh -File .\tools\package-three-gpu.ps1`。命令直接打包 `runtime\` 中通过 Git LFS 随库提供的 NVIDIA、AMD 与 Intel 工作进程、全部模型与定制 FFmpeg，输出单文件自用全内置 MSIX 和公钥 CER 到 `dist\ThreeGPU-版本-时间\`，并进行签名和完整性验证。不会安装应用、信任证书或保留签名私钥。
 
-需要项目原有 NVIDIA 依赖与 Windows 开发工具。AMD HIP 内核和 AMD、Intel 模型需另行提供，可通过 `-AmdAssets` 和 `-IntelAssets` 导入已获授权的本地数据，加 `-RequireModels` 可在缺件时停止。两组 NVIDIA B 差分仅限非商业用途。详见[依赖、外置权重和验收说明](docs/experimental-nr.md)。
-
-本机自用离线目录可加 `-LocalAssets -AmdAssets 'D:\NR\Magpie-DLSS5-AMD-0.46.zip' -FetchIntelHt` 构建。请先确认有权在本机使用相关数据。交付目录下运行 `pwsh -File .\prepare-three-gpu.ps1` 即可在安装前校验并预置 269 个文件，无需手动选择模型路径。脚本不会自动信任证书。仅在手动信任匹配公钥后加 `-Install` 安装或升级应用。请勿分发此目录。
+安装前仅需独立核对指纹并手工将对应的 `.cer` 导入「本地计算机 → 受信任人」存储区，再安装 `.msix` 即可在受支持的 NVIDIA、AMD（RX 9060 / 9070）或 Intel（Arc 140V / B570 / B580）显卡上直接运行，无需再单独准备或导入模型。两组 NVIDIA B 差分仅限非商业用途；本全内置包仅供私有自用，请勿公开再分发。如需重新从上游源码/归档编译工作进程，可加 `-RebuildWorkers`，详见[依赖与验证说明](docs/experimental-nr.md)。
 
 <div align="center">
 
 | [ZIP / 目录发布](https://github.com/Johnwikix/Dlss5VideoEnc/releases/latest) | [MSIX 安装包](https://github.com/Johnwikix/Dlss5VideoEnc/releases/latest) |
 | :---: | :---: |
-| 解压即用，自带 .NET、FFmpeg、NR / VSR 运行库与 RIFE 模型；日志与设置写在程序目录，可用 `DLSS5_DATA_DIR` 重定向 | 与 ZIP 完全相同的负载，需有效签名后 `Add-AppxPackage` 安装；数据重定向到 MSIX 私有 LocalCache |
+| 解压即用，自带 .NET、FFmpeg、NVIDIA / AMD / Intel NR 与 VSR 运行库、全部模型与 RIFE；日志与设置写在程序目录，可用 `DLSS5_DATA_DIR` 重定向 | 与 ZIP 完全相同的全内置负载，需有效签名后 `Add-AppxPackage` 安装；数据重定向到 MSIX 私有 LocalCache |
 
 </div>
 
-两种发布都由 `tools\package.ps1` 生成完整的 `win-x64` 负载，输出到 `dist\` 的时间戳目录；若仓库尚无预编译包，请按下方「构建」章节自行出包。`runtime\` 下的 NVIDIA 运行库、FFmpeg 共享库与 ONNX 模型体积大且受许可约束，**均不入库**，首次构建前需要按「运行库与模型准备」获取。
+两种发布都由 `tools\package.ps1` 生成完整的 `win-x64` 负载，输出到 `dist\` 的时间戳目录；若仓库尚无预编译包，请按下方「构建」章节自行出包。`runtime\` 下的二进制运行库、FFmpeg 共享库与模型大文件在本私有仓库通过 **Git LFS** 跟踪，克隆后执行 `git lfs pull` 即可直接构建或运行，也可按「运行库与模型准备」手动刷新。
 
 安装 MSIX 前需先签名。使用 `-CreateTestCertificate` 生成证书后，将 `.cer` 导入「受信任的根证书颁发机构」。
 
@@ -66,7 +64,7 @@
 | 视频转码、音频、滤镜、GIF | CPU 和随包 FFmpeg 库 |
 | H.264、HEVC、AV1 硬件编码 | NVIDIA NVENC、Intel QSV 或 AMD AMF，逐个编码格式检测 |
 | 硬件解码 | NVIDIA NVDEC，自动模式在首帧初始化失败时可回退到 CPU |
-| 实验性 NR、图片增强 | 自行安装 [AMD RX 9060 / 9070 或 Intel Arc 140V / B570 / B580 组件](docs/experimental-nr.md)，仅 SDR 单遍 |
+| 实验性 NR、图片增强 | 选配 [AMD RX 9060 / 9070 或 Intel Arc 140V / B570 / B580](docs/experimental-nr.md)（工作进程与模型已随包内置于 `runtime\experimental-nr`，也可用 `DLSS5_EXPERIMENTAL_NR_DIR` 覆盖），仅 SDR 单遍 |
 | NVIDIA DLSS NR、图片增强 | NVIDIA RTX、NR 宿主与匹配的运行库，另行检测光流运动矢量及精细匹配 |
 | RTX Video 超分、强制 HDR | 分别检测 RTX Video 超分和驱动 HDR，强制 HDR 还需支持 10 位输出的编码器，启用 RIFE 时禁用 |
 | 补帧 | 通过 NVIDIA Vulkan 光流试运行，或在 RTX 和 Windows 11 24H2 及以上使用 RIFE 模型和 Windows ML 的 NVIDIA TensorRT RTX 提供程序 |
@@ -83,7 +81,7 @@ Windows ML 提供程序在后台继续检测，期间 RIFE 暂时置灰，其他
 
 工作台按显卡和编码器可用性选择后端。没有可用的 NVENC 时，默认转到 CPU，也可手选检测通过的 Intel QSV 或 AMD AMF。CLI 和应用的 `--autorun` 在未识别 RTX 或缺少 NR 宿主时默认使用软件解码、`libx265` 和关闭 NR。也可以在任意机器指定 `--cpu 1`，跳过显卡探测并禁用 GPU 增强。视频直转只需匹配的六个 FFmpeg 共享库，可通过 `DLSS5_RUNTIME_DIR` 指向该目录。图片增强需要可用的 NR 后端。
 
-在工作台「DLSS NR → NR 后端」选择 AMD 或 Intel 即启用实验性 NR，选择会保存。CLI 和应用的 `--autorun` 使用 `--nr-backend amd` 或 `--nr-backend intel`。默认不会自动启用。独立工作进程使用软件解码和 SDR RGBA8，暂停 NVIDIA 光流、超分、补帧及强制 HDR。Intel 优先选择 Arc 140V，不包含 140T。程序不附带第三方组件或其模型，缺件、设备不符或处理失败会报错。详见[构建与安装](docs/experimental-nr.md)。
+在工作台「DLSS NR → NR 后端」选择 AMD 或 Intel 即启用实验性 NR，选择会保存。CLI 和应用的 `--autorun` 使用 `--nr-backend amd` 或 `--nr-backend intel`。默认不会自动启用。独立工作进程使用软件解码和 SDR RGBA8，暂停 NVIDIA 光流、超分、补帧及强制 HDR。Intel 优先选择 Arc 140V，不包含 140T。仓库 `runtime\experimental-nr` 与发布包已直接内置 AMD / Intel 工作进程和全部模型（可通过 `DLSS5_EXPERIMENTAL_NR_DIR` 覆盖外部目录）；设备不符或处理失败会报错。详见[构建与安装](docs/experimental-nr.md)。
 
 左侧导航默认收起，点击菜单按钮展开。工作台将设置分为视频、音频、画面、增强和 DLSS NR 五页。工作台始终处理完整视频，旧版的「仅前 60 帧」设置会被忽略。若需试转片段，可在 CLI 或 `--autorun` 中传入 `--frames 60`。拖动队列与对照预览之间的分隔条调整高度，点击「运行日志」折叠或展开日志。画面页可等比限制宽高或只指定宽度或高度。视频页提供 23.976、29.97、59.94 等帧率，补帧时由倍数决定帧率。
 
@@ -286,7 +284,14 @@ dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 output-hdr.mp4 --
 
 ### 运行库与模型准备
 
-打包前从 [OptiScaler-F5 v0.1.42](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42) 获取 `Optional-Model-Weights.zip`（SHA-256 `4e3fa7258767ba786345cc7d254ca9cdf3f42c873a00db09e20d4eeffbeeb8ec`），将完整的 `nr_weights` 文件夹解压到仓库的 `mods` 下，保留原说明和校验清单。也可放在 `runtime` 下，打包脚本优先使用带原清单的 `runtime/nr_weights`。这些文件按现有忽略规则留在本地。
+当前私有仓库已通过 Git LFS 在 `runtime\` 下直接跟踪以下二进制与模型（克隆后运行 `git lfs pull` 即可直接构建、运行和出包）：
+
+- 定制 `fruc_vulkan` FFmpeg（`ffmpeg.exe`、`ffprobe.exe` 与 7 个共享库）
+- NVIDIA DLSS NR 运行库、原生宿主（`dlssnr_host_v2.dll` / `vsr_host.dll` / `nvngx_vsr.dll` / `vsr_encoder.dll` / `driver_hdr_host.dll`）与两套 B 模型社区差分（`runtime\nr_weights\`）
+- RIFE 4.25 Lite / Full ONNX 模型
+- AMD / Intel 实验性 NR 工作进程、着色器与 269 个经 SHA-256 校验的模型 / HIP 内核（`runtime\experimental-nr\`）
+
+如需在本地从零刷新这些文件，可继续使用下方准备脚本（`Optional-Model-Weights.zip` 来自 [OptiScaler-F5 v0.1.42](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.42)，SHA-256 `4e3fa7258767ba786345cc7d254ca9cdf3f42c873a00db09e20d4eeffbeeb8ec`）：
 
 ```powershell
 # 固定版本 FFmpeg EXE 与 DLL，放入 runtime 根目录（也可用 -ArchivePath 指定已下载的 ZIP）
@@ -408,8 +413,8 @@ VS 内打包：打开 `Dlss5VideoEnc.sln`，活动配置选 `Release|x64`（或 
 - **偏好与日志目录**：MSIX / 打包运行重定向到 `%LOCALAPPDATA%\Dlss5VideoEnc`（MSIX 自动映射到包的私有 LocalCache）；ZIP / 开发运行仍写程序目录与 `runtime\`。可用 `DLSS5_DATA_DIR` 显式指定
 - **设置**：`settings.json` 保存 NR 开关、时序选项、模型预设、NR 版本 ID（相对路径）、窗口与界面选择；输入 / 输出路径不写入设置，也不从旧设置恢复
 - **日志**：`logs\app-*.log`，另可用 `DLSS5_PROFILE=1` 输出分阶段性能；`runtime\*.log` 为宿主运行日志
-- **缓存**：ONNX / TensorRT 编译缓存随数据目录；`runtime\Cache\` 被 Git 忽略
-- **运行库与模型**：`runtime\` 下的 NR DLL、FFmpeg 共享库、宿主 DLL 与 ONNX 模型均被 Git 忽略，需要按「运行库与模型准备」获取；移动整个发布目录不会使已保存的 NR 版本 ID 失效
+- **缓存**：ONNX / TensorRT 编译缓存随数据目录；`runtime\Cache\` 与 `runtime\*.log` 被 Git 忽略
+- **运行库与模型**：`runtime\` 下的二进制运行库、FFmpeg 共享库、宿主 DLL 与三家 GPU 模型在私有仓库通过 Git LFS 跟踪（克隆后可用 `git lfs pull` 拉取，也可按「运行库与模型准备」更新）；移动整个发布目录不会使已保存的 NR 版本 ID 失效
 
 ## 📚 设计与验证文档
 

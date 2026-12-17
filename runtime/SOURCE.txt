@@ -1,0 +1,2 @@
+Source: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-14-12-45/ffmpeg-N-129980-g60a52807d7-win64-gpl-shared.zip
+Archive SHA256: c36a5fefc790060f2d9379b1f75ec14cf71af26825d8187bd37fb38660bd9720

@@ -10,7 +10,8 @@ param(
     [switch]$ReuseOutputDirectory,
     # MSIX 的 VS 本地部署允许先用通用 FFmpeg 出包调试；正式发布必须严格校验。
     [switch]$AllowGenericFfmpeg,
-    [switch]$NoRestore
+    [switch]$NoRestore,
+    [switch]$SkipExperimentalNr
 )
 
 Set-StrictMode -Version Latest
@@ -115,6 +116,56 @@ if (-not (Test-Path -LiteralPath (Join-Path $weightsSource 'Model-Weights-SHA256
 # Check the complete set before clearing any reusable MSIX payload.
 $weightsFiles = @(Get-VerifiedNrWeightFiles $weightsSource)
 
+$experimentalSource = Join-Path $runtimeSource 'experimental-nr'
+if (-not $SkipExperimentalNr) {
+    if (-not (Test-Path -LiteralPath $experimentalSource -PathType Container)) {
+        throw "缺少实验性 NR 目录：$experimentalSource"
+    }
+    foreach ($relative in @(
+        'amd\nr-worker.exe',
+        'amd\LmxxfNrRuntime.dll',
+        'amd\HIP-SHA256SUMS',
+        'amd\original-files.txt',
+        'amd\LICENSE',
+        'amd\shaders\native_codec_encode.hlsl',
+        'amd\shaders\native_codec_decode.hlsl',
+        'intel\nr-worker.exe',
+        'intel\libxmx.dll',
+        'intel\LICENSE',
+        'intel\NOTICE',
+        'intel\gemm_coopmat.spv'
+    )) {
+        Assert-File (Join-Path $experimentalSource $relative)
+    }
+    $intelSpv = @(Get-ChildItem -LiteralPath (Join-Path $experimentalSource 'intel') -Filter '*.spv' -File)
+    if ($intelSpv.Count -ne 34) {
+        throw "Intel 实验性 NR 应包含 34 个 SPIR-V 文件，实际 $($intelSpv.Count) 个。"
+    }
+    $originalManifest = Join-Path $repoRoot 'tools\nr-original.sha256'
+    Assert-File $originalManifest
+    $originalLines = @(Get-Content -LiteralPath $originalManifest)
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        $receiptBytes = $sha256.ComputeHash([Text.Encoding]::ASCII.GetBytes(($originalLines -join "`n")))
+        $receipt = [BitConverter]::ToString($receiptBytes).Replace('-', '')
+    } finally {
+        $sha256.Dispose()
+    }
+    if ($receipt -ne '0F5C63DDCFBF52EF31E10A37073A4D3593363A5BBDA5AAFAAC5C9CEFFAB5E1E9') {
+        throw "nr-original.sha256 清单摘要不匹配：$receipt"
+    }
+    foreach ($line in $originalLines) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        $parts = $line -split '  ', 2
+        if ($parts.Count -ne 2) { throw "nr-original.sha256 格式无效：$line" }
+        $assetPath = Join-Path $experimentalSource ($parts[1].Replace('/', '\'))
+        Assert-File $assetPath
+        if ((Get-FileHash -LiteralPath $assetPath -Algorithm SHA256).Hash -ne $parts[0]) {
+            throw "实验性 NR 模型或内核 SHA256 不匹配：$assetPath"
+        }
+    }
+}
+
 # Resolve FFmpeg before creating output. Explicit paths take precedence over PATH.
 if ([string]::IsNullOrWhiteSpace($FfmpegDirectory)) {
     $configured = [Environment]::GetEnvironmentVariable('DLSS5_FFMPEG')
@@ -216,6 +267,13 @@ $nrReadme = Join-Path $runtimeSource 'NR_OPTIONS_README.txt'
 if (Test-Path -LiteralPath $nrReadme) {
     Copy-Item -LiteralPath $nrReadme -Destination $runtimeDestination
 }
+$experimentalDestination = Join-Path $runtimeDestination 'experimental-nr'
+if (Test-Path -LiteralPath $experimentalDestination) {
+    Remove-Item -LiteralPath $experimentalDestination -Recurse -Force
+}
+if (-not $SkipExperimentalNr) {
+    Copy-Item -LiteralPath $experimentalSource -Destination $experimentalDestination -Recurse -Force
+}
 # Shared FFmpeg builds need their matching DLLs beside ffmpeg.exe/ffprobe.exe.
 foreach ($pattern in @('avcodec-*.dll', 'avdevice-*.dll', 'avfilter-*.dll', 'avformat-*.dll', 'avutil-*.dll', 'swresample-*.dll', 'swscale-*.dll')) {
     $libraries = @(Get-ChildItem -LiteralPath $FfmpegDirectory -Filter $pattern -File)
@@ -280,7 +338,7 @@ SDR 强制 HDR10 使用驱动 RTX Video HDR 在 Vulkan 补帧后映射为 BT.202
 「自动」保留 DLSS5_NR_RUNTIME_DLL、mods\nvngx_dlssnr.dll、DLSS5_GPU_SERIES 与默认 DLL 的原有优先级。明确选择的版本优先于自动策略。
 「打开目录」定位选中的源文件。输出保存在源文件同目录，队列项的「打开输出目录」在资源管理器中打开最近一次成功结果所在的文件夹。
 「重置已完成」将已结束项恢复为待处理。勾选「覆盖上次输出」后，重跑成功时替换同格式的上次结果；默认使用新文件名。
-AMD、Intel 实验性 NR 需专用组件与本地模型。请在 DLSS NR 页选择后端并检查组件。AMF/QSV 编码可独立使用。
+AMD、Intel 实验性 NR 工作进程与模型已内置于 runtime\experimental-nr（限本地/私有使用）。请在 DLSS NR 页选择后端并检查组件，也可用 DLSS5_EXPERIMENTAL_NR_DIR 覆盖。AMF/QSV 编码可独立使用。
 NVIDIA 组件仍遵循 licenses\NVIDIA_RTX_Video_SDK_License.pdf 中的许可。
 本应用使用 NVIDIA RTX Video SDK。第三方文件不受本项目源码许可覆盖。
 FFmpeg 来源和完整编译配置记录在 FFmpeg_VERSION.txt 中。

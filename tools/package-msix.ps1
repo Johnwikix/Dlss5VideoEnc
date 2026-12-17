@@ -19,7 +19,8 @@ param(
     # 指定其它已舞台化的负载目录（例如单独验证修复后的负载）。
     [string]$PayloadDirectory = '',
     [string]$StageDirectory = '',
-    [switch]$NoRestore
+    [switch]$NoRestore,
+    [switch]$SkipExperimentalNr
 )
 
 Set-StrictMode -Version Latest
@@ -101,6 +102,7 @@ if (-not $SkipStage) {
         NoZip = $true
         NoRestore = $NoRestore
         FfmpegDirectory = $FfmpegDirectory
+        SkipExperimentalNr = $SkipExperimentalNr
     }
     Write-Host '[msix] 生成完整发布负载（package.ps1）…'
     & (Join-Path $repoRoot 'tools\package.ps1') @stageArgs
@@ -113,6 +115,21 @@ if (-not (Test-Path -LiteralPath (Join-Path $payloadDir $executableName) -PathTy
 Get-VerifiedNrWeightFiles (Join-Path $payloadDir 'runtime\nr_weights') | Out-Null
 if (-not (Test-Path -LiteralPath (Join-Path $payloadDir 'licenses\OptiScaler-F5-NR-Weights-NOTICE.txt') -PathType Leaf)) {
     throw '发布负载缺少社区权重署名说明，请先重新运行 tools\package.ps1。'
+}
+if (-not $SkipExperimentalNr) {
+    $expRoot = Join-Path $payloadDir 'runtime\experimental-nr'
+    foreach ($required in @(
+        'amd\nr-worker.exe',
+        'amd\LmxxfNrRuntime.dll',
+        'amd\native-game-tiled-assets\HIP\SHA256SUMS',
+        'intel\nr-worker.exe',
+        'intel\libxmx.dll',
+        'intel\mlxw\dlssnr-logical.safetensors'
+    )) {
+        if (-not (Test-Path -LiteralPath (Join-Path $expRoot $required) -PathType Leaf)) {
+            throw "发布负载缺少实验性 NR 组件或模型：$required，请先重新运行 tools\package.ps1。"
+        }
+    }
 }
 
 # 2. 组装 MakeAppx 布局。负载放在以入口工程命名的子目录，与清单 Executable 对齐。

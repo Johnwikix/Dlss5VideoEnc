@@ -16,7 +16,10 @@ if (!$BinaryDirectory) {
     if (!(Test-Path "$BinaryDirectory\intel\nr-worker.exe")) {
         $installed = Get-AppxPackage -Name Dlss5VideoEnc.Local | Sort-Object Version -Descending | Select-Object -First 1
         if (!$installed) { throw 'Install the signed MSIX first or specify -BinaryDirectory.' }
-        $BinaryDirectory = Join-Path $installed.InstallLocation 'Dlss5Demo.App\experimental-nr'
+        $BinaryDirectory = Join-Path $installed.InstallLocation 'Dlss5Demo.App\runtime\experimental-nr'
+        if (!(Test-Path "$BinaryDirectory\intel\nr-worker.exe")) {
+            $BinaryDirectory = Join-Path $installed.InstallLocation 'Dlss5Demo.App\experimental-nr'
+        }
     }
 }
 if (!$AssetDirectory) { $AssetDirectory = $env:DLSS5_EXPERIMENTAL_NR_DIR }

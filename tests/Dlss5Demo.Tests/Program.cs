@@ -21,6 +21,7 @@ if (detectOnly >= 0)
 var tests = new (string Name, Action Run)[]
 {
     ("Experimental NR is opt-in and persists selection", ExperimentalNrTests.Settings),
+    ("Experimental NR resolves bundled assets, dev repo fallback and explicit overrides", ExperimentalNrTests.Resolution),
     ("NR versions are discovered recursively and keep stable IDs on refresh", NrRuntimeCatalogTests.Discovery),
     ("NR settings directory adds custom entries without duplicating runtime", NrMigrationTests.UserDirectoryDiscovery),
     ("NR runtime migration moves, deduplicates and renames on conflict", NrMigrationTests.MigrationMovesAndDeduplicates),

@@ -36,7 +36,7 @@
          剔除进程内化后不再使用的 ffmpeg.exe/ffprobe.exe/avdevice（无任何模块依赖它）
          与非必需文档；LICENSE.txt 因 GPL 分发义务保留。 -->
     <None Include="..\..\runtime\**\*.dll;..\..\runtime\**\*.onnx;..\..\runtime\LICENSE.txt"
-          Exclude="..\..\runtime\Cache\**;..\..\runtime\avdevice-63.dll;..\..\runtime\**\*.log"
+          Exclude="..\..\runtime\Cache\**;..\..\runtime\avdevice-63.dll;..\..\runtime\**\*.log;..\..\runtime\experimental-nr\**"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
           Link="runtime\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>

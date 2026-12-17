@@ -156,7 +156,9 @@ public partial class WorkbenchView
         {
             ExperimentalDirectory.Text = ExperimentalNr.DirectoryFor(SelectedNrBackend);
             ExperimentalStatus.Text = ExperimentalNr.InstallationError(SelectedNrBackend, includeDirectory: false)
-                ?? "已找到组件。开始处理时验证显卡、驱动和模型。";
+                ?? (ExperimentalNr.UsesBundledAssets(SelectedNrBackend)
+                    ? "已内置组件与模型。开始处理时验证显卡和驱动。"
+                    : "已找到外部组件与模型。开始处理时验证显卡和驱动。");
         }
         AddButton.Content = CanAddImages ? "添加视频/图片" : "添加视频";
         QueueEmptyHint.Text = CanAddImages ? "将视频或图片拖到这里，或点击「添加视频/图片」"

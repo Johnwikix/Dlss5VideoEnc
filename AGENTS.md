@@ -5,7 +5,7 @@ DLSS5 Video Enc（`Dlss5VideoEnc.sln`）是 Windows 视频转码与图片增强�
 ## 项目结构
 
 - `src/Dlss5Demo.App` 包含 Avalonia 工作台、设置页和 `--autorun` 入口。`src/Dlss5Demo.Cli` 提供命令行入口。解码、增强、编码、封装和运行库解析共用 `src/Dlss5Demo.Core`，避免在各入口重复实现。
-- `native/nr_host` 和 `native/vsr_host` 包含原生宿主。`runtime/` 存放本地运行库、FFmpeg 共享库和模型，第三方二进制和模型按现有忽略规则留在本地。依赖准备方式见 [README](README.md)。
+- `native/nr_host` 和 `native/vsr_host` 包含原生宿主。`runtime/` 存放本地运行库、FFmpeg 共享库、NVIDIA/AMD/Intel NR 模型与 RIFE 模型，在私有仓库中通过 Git LFS 跟踪（`runtime/*.log`、`runtime/*.pdb` 和 `runtime/Cache/` 仍忽略）；拉取或更新环境可执行 `git lfs pull` 或按 [README](README.md) 准备。
 - `tests/Dlss5Demo.Tests` 是可直接运行的回归与集成测试入口。`tools/package.ps1` 构建自包含的发布负载，`tools/package-msix.ps1` 和 VS 的 WAP 工程复用该负载生成 MSIX。
 
 ## 转码管线与资源生命周期

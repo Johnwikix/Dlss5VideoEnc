@@ -1,5 +1,15 @@
 # 变更记录
 
+## 2026-12-17
+
+全内置自签名 MSIX 现已直接包含 NVIDIA、AMD 与 Intel 三家工作进程及全部模型，并配置 Git LFS 跟踪 `runtime/` 运行库与模型以便跨机器克隆使用。
+
+- `runtime/` 补全固定版本 `fruc_vulkan` FFmpeg（含 EXE 与匹配共享库）、`runtime/nr_weights/` 两组非商业社区 B 权重以及 `runtime/experimental-nr/` 下的 AMD / Intel 工作进程、着色器与 269 个经 `tools/nr-original.sha256` 校验的模型和 HIP 内核。
+- `ExperimentalNr` 支持按「显式环境变量 `DLSS5_EXPERIMENTAL_NR_DIR` → 用户数据目录完整模型 → 包内 / 开发仓库内置目录 `runtime/experimental-nr`」自动解析，保留外部覆盖优先级与空覆盖目录拦截语义，不再强制依赖前置脚本复制模型。
+- `tools/package.ps1`、`tools/package-msix.ps1`、`tools/package-three-gpu.ps1`、`tools/verify-three-gpu.ps1` 与 `tools/test-three-gpu.ps1` 升级为默认打包并逐项校验内置三家工作进程与全部 269 个模型/内核（仍可用 `-RebuildWorkers` 重新拉取编译或 `-SkipExperimentalNr` 跳过实验后端）。
+- 新增 `.gitattributes` Git LFS 规则并调整 `.gitignore`，在本地仓库跟踪 `runtime/` 二进制运行库与模型大文件，同时继续忽略 `runtime/*.log`、`runtime/*.pdb`、`runtime/Cache/`、`dist/` 与 `artifacts/`。
+- 验证通过：36 项基础回归、`--experimental-nr` 合成工作进程测试、Windows PowerShell 5.1 下 `tools/package.ps1` 出包，以及 892.9 MB 全内置自签名 MSIX（`dist/ThreeGPU-1.1.4.0-AllInOne/Dlss5VideoEnc_1.1.4.0_x64.msix`）的块映射签名校验与实机解包测试（内置 Intel 模型检查、CPU/NVIDIA 转码与 A/B 预设、空覆盖目录拦截）。
+
 ## 2026-12-14
 
 本地自签名 MSIX 现可配套准备三种 GPU 的 NR 资源，安装前即可离线验证和预置，默认转码和 NVIDIA 增强选择保持不变。
