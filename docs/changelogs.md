@@ -8,7 +8,8 @@
 - CLI 与 `--autorun` 移除 `--nr-backend` 参数及实验后端校验分支，保留原有 `--cpu 1`、Intel QSV / AMD AMF 硬件视频编码及 NVIDIA DLSS NR 参数。
 - `tools/package.ps1` 与 `tools/package-msix.ps1` 移除 `-SkipExperimentalNr` 及 `runtime\experimental-nr\` 校验和复制，并在复用输出目录时清理残留目录；MSIX `-SkipStage` 若检测到旧负载包含 `runtime\experimental-nr` 直接拦截报错。
 - 同步更新 `README.md`、`README.en.md` 与 `tests/Dlss5Demo.Tests`（验证旧配置回退 NVIDIA 与 `--nr-backend` 已隐藏）。
-- 验证通过：`tools/package.ps1` 与 `tools/package-msix.ps1` 保持 UTF-8 with BOM 且 PowerShell 5.1 解析 0 错误；`Dlss5VideoEnc.sln` Release 构建 0 错误；36 项基础回归全部通过；CLI 无参帮助不含 `--nr-backend` 且传入 `--nr-backend intel` 报未知参数；WinPS 5.1 下 `tools/package.ps1` 生成的 Release 负载包含 NVIDIA 宿主/运行库、B 权重、RIFE 与 FFmpeg，且不包含 `runtime\experimental-nr`。
+- 重绘应用与 MSIX 图标（`src/Dlss5Demo.App/Assets/dlss5-video-enc.svg`、多尺寸 `.ico`、`.png` 及 6 份 MSIX 磁贴资产）：以深色圆角方框内的分屏视频帧（原始像素块 vs. RTX 绿增强画面）、发光分隔线、AI 星芒与播放编码标记强化功能辨识度，并升级 `tools/generate-icon.py` 与 `tools/generate-msix-assets.py` 的 Pillow SVG 栅格化管线。
+- 验证通过：`tools/package.ps1` 与 `tools/package-msix.ps1` 保持 UTF-8 with BOM 且 PowerShell 5.1 解析 0 错误；`Dlss5VideoEnc.sln` 与 `Dlss5Demo.App` Release 构建均 0 错误；36 项基础回归全部通过；CLI 无参帮助不含 `--nr-backend` 且传入 `--nr-backend intel` 报未知参数；WinPS 5.1 下 `tools/package.ps1` 生成的 Release 负载包含 NVIDIA 宿主/运行库、B 权重、RIFE 与 FFmpeg，且不包含 `runtime\experimental-nr`；`dlss5-video-enc.png`（256×256）、10 档 `.ico` 尺寸与 6 份 MSIX 磁贴尺寸核对通过。
 
 ## 2026-12-17
 

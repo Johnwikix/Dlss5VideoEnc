@@ -218,7 +218,7 @@ dotnet run --project src/Dlss5Demo.Cli -c Release -- input.mp4 output-hdr.mp4 --
 
 转码中点击「取消」后，工作台会停止处理新帧，等待编码器写完已收到的帧和对应音轨，再封装视频。出现「已取消 · 已保留片段」后即可播放。即使勾选「覆盖上次输出」，取消时也会另存片段，保留上次成功的文件。尚无可编码的帧时（例如软件两遍编码还在准备缓存或分析第一遍）不会生成片段。关窗时也会等待收尾完成。
 
-窗口和 EXE 图标已统一为适合小尺寸的双色扁平图标，矢量源与生成工具见 `src/Dlss5Demo.App/Assets/dlss5-video-enc.svg` 与 `tools\generate-icon.py`（MSIX 资产由 `tools\generate-msix-assets.py` 生成，需要 Pillow）。
+窗口和 EXE 图标采用深色圆角方框内的分屏视频帧设计（左侧原始像素块对比右侧 RTX 绿增强画面、发光斜向分隔线、AI 星芒与编码播放三角），各尺寸单独栅格化以保证小尺寸辨识度；矢量源与生成工具见 `src/Dlss5Demo.App/Assets/dlss5-video-enc.svg` 与 `tools\generate-icon.py`（MSIX 资产由 `tools\generate-msix-assets.py` 生成，需要 Pillow）。
 
 用户自行添加 NR 版本：把 DLL 放入 `runtime\nr\任意版本名称\nvngx_dlssnr.dll` 并点击「刷新」，支持多层嵌套与 `nvngx_dlssnr_自定义名称.dll`；用文件夹名标注适用显卡和来源，版本号相同的原版 / 社区版可区分。**目录名包含 `RTX20/RTX30/RTX40/RTX50` 标记的版本才能被「自动」档按代际选中**（如 `Community-Patched-310.9.16-RTX20-RTX30-RTX40-Series`）；用导入脚本保留压缩包原始目录名（如 `SF-v2`）时请重命名补上代际标记。发布脚本自动携带 `runtime` 中发现的全部 NR DLL。
 

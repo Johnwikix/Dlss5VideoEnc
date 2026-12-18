@@ -1,50 +1,33 @@
 """Generate the six MSIX tile assets from the checked-in SVG mark.
 
-Mirrors tools/generate-icon.py so the packaging project stays in sync with the
-application icon. Requires Pillow. Re-run after changing dlss5-video-enc.svg.
+Delegates SVG rasterization to tools/generate-icon.py so packaging icons stay
+identical to the application icon. Requires Pillow.
 """
-from pathlib import Path
-import xml.etree.ElementTree as ET
+from __future__ import annotations
 
-from PIL import Image, ImageDraw
+import importlib.util
+from pathlib import Path
+
+from PIL import Image
 
 repo = Path(__file__).resolve().parents[1]
 svg_path = repo / "src/Dlss5Demo.App/Assets/dlss5-video-enc.svg"
 output = repo / "packaging/Dlss5VideoEnc.Msix/Assets"
-svg = ET.parse(svg_path).getroot()
-view = float(svg.attrib["width"])
-background = "#0B0D10"
+background = "#0E141B"
 
-
-def render(size: int) -> Image.Image:
-    """Rasterize the SVG mark at 8x and downsample for clean small-size edges."""
-    scale = size * 8 / view
-    canvas = Image.new("RGBA", (size * 8, size * 8))
-    draw = ImageDraw.Draw(canvas)
-    for element in svg:
-        if element.tag.endswith("rect"):
-            x, y, w, h, r = (
-                float(element.attrib[k]) * scale
-                for k in ("x", "y", "width", "height", "rx")
-            )
-            draw.rounded_rectangle(
-                (x, y, x + w, y + h), radius=r, fill=element.attrib["fill"]
-            )
-        elif element.tag.endswith("polygon"):
-            points = [
-                tuple(float(value) * scale for value in pair.split(","))
-                for pair in element.attrib["points"].split()
-            ]
-            draw.polygon(points, fill=element.attrib["fill"])
-        else:
-            raise ValueError("Unsupported icon geometry: " + element.tag)
-    return canvas.resize((size, size), Image.Resampling.LANCZOS)
+_icon_spec = importlib.util.spec_from_file_location(
+    "generate_icon", Path(__file__).resolve().with_name("generate-icon.py")
+)
+assert _icon_spec and _icon_spec.loader
+_icon_module = importlib.util.module_from_spec(_icon_spec)
+_icon_spec.loader.exec_module(_icon_module)
+render_svg = _icon_module.render_svg
 
 
 def wide(width: int = 310, height: int = 150) -> Image.Image:
-    """Wide tile: dark brand background with the square mark centered."""
+    """Wide tile: dark obsidian brand background with the square mark centered."""
     tile = Image.new("RGBA", (width, height), background)
-    mark = render(128)
+    mark = render_svg(svg_path, 128)
     tile.alpha_composite(mark, ((width - mark.width) // 2, (height - mark.height) // 2))
     return tile
 
@@ -52,11 +35,11 @@ def wide(width: int = 310, height: int = 150) -> Image.Image:
 def main() -> None:
     output.mkdir(parents=True, exist_ok=True)
     assets = {
-        "StoreLogo.png": render(50),
-        "Square44x44Logo.png": render(44),
-        "Square71x71Logo.png": render(71),
-        "Square150x150Logo.png": render(150),
-        "Square310x310Logo.png": render(310),
+        "StoreLogo.png": render_svg(svg_path, 50),
+        "Square44x44Logo.png": render_svg(svg_path, 44),
+        "Square71x71Logo.png": render_svg(svg_path, 71),
+        "Square150x150Logo.png": render_svg(svg_path, 150),
+        "Square310x310Logo.png": render_svg(svg_path, 310),
         "Wide310x150Logo.png": wide(),
     }
     for name, image in assets.items():
