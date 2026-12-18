@@ -35,12 +35,9 @@ internal static class Autorun
         var decodeDevice = 0;
         var hdrMode = "auto";
         string? nrRuntime = null;
-        string? nvidiaOption = null;
         var nr = new DlssNrOptions();
         for (var index = 3; index < args.Length; index++)
         {
-            if (args[index].ToLowerInvariant() is "--temporal" or "--gpu-temporal" or "--continuous-history" or
-                "--motion-guidance" or "--fine-motion" or "--nr-queue" or "--nr-runtime") nvidiaOption = args[index];
             if (videoArgs.TryApply(args[index], args.ElementAtOrDefault(index + 1)))
             {
                 index++;
@@ -48,7 +45,6 @@ internal static class Autorun
             }
             if (NrArguments.TryApply(args[index], args.ElementAtOrDefault(index + 1), ref nr))
             {
-                nvidiaOption = args[index];
                 index++;
                 continue;
             }
@@ -92,16 +88,14 @@ internal static class Autorun
                 $"({update.FramesDone * 100.0 / Math.Max(update.TotalFrames, 1):F1}%) {update.Fps:F1} fps"));
 
         if (hdrMode is not ("auto" or "force" or "sdr")) throw new ArgumentException("--hdr 只能是 auto、force 或 sdr。");
-        if (videoArgs.NrBackend != NrBackend.Nvidia && nvidiaOption != null)
-            throw new ArgumentException($"{nvidiaOption} 仅适用于 NVIDIA NR。");
         var (profile, enableNr, decoder) = videoArgs.Resolve(output, requestedNr, decodeMode, hdrMode, enableInterpolation || scale > 1);
         var result = await DlssVideoPipeline.RunAsync(input, output, new TranscodeOptions
         {
             HostDllPath = DemoPaths.HostDllPath,
-            RuntimeDllPath = enableNr && videoArgs.NrBackend == NrBackend.Nvidia ? NrRuntimeCatalog.ResolveArgument(nrRuntime) : "",
+            RuntimeDllPath = enableNr ? NrRuntimeCatalog.ResolveArgument(nrRuntime) : "",
             LogPath = DemoPaths.LogPath,
             MaxFrames = maxFrames,
-            EnableNr = enableNr, NrBackend = videoArgs.NrBackend,
+            EnableNr = enableNr,
             DecodeMode = decoder,
             DecodeDeviceIndex = decodeDevice,
             EnableInterpolation = enableInterpolation,

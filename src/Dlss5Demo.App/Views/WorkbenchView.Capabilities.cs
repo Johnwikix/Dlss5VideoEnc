@@ -9,13 +9,8 @@ public partial class WorkbenchView
     private readonly CancellationTokenSource _detection = new();
     private bool _updatingAvailability;
     private bool _checkingRife;
-    private NrBackend SelectedNrBackend => NrBackendBox.SelectedIndex switch
-    {
-        1 => NrBackend.Amd, 2 => NrBackend.Intel, _ => NrBackend.Nvidia,
-    };
-    private bool Experimental => SelectedNrBackend != NrBackend.Nvidia;
-    private bool CanAddImages => Experimental || EnableNrBox.IsEnabled;
-    private bool NrEnabled => Experimental || EnableNrBox.IsEnabled && EnableNrBox.IsChecked == true;
+    private bool CanAddImages => EnableNrBox.IsEnabled;
+    private bool NrEnabled => EnableNrBox.IsEnabled && EnableNrBox.IsChecked == true;
     private bool InterpolationEnabled => InterpolationModule.IsEnabled && EnableInterpolationBox.IsChecked == true;
 
     private async Task DetectCapabilitiesAsync()
@@ -126,13 +121,13 @@ public partial class WorkbenchView
             HardwareBox.IsEnabled = hardware;
             UpdateConstraintControls(caps, codec);
             bool rife = InterpolationEnabled && InterpolationBackendBox.SelectedIndex > 0;
-            bool forceHdr = !Experimental && caps.DriverHdr && !rife &&
+            bool forceHdr = caps.DriverHdr && !rife &&
                 !(codec == VideoCodec.H265 && ProfileBox.SelectedIndex == (int)CodecProfile.Main) &&
                 caps.CanEncode(codec, (HardwareBackend)HardwareBox.SelectedIndex, tenBit: true);
             SetChoice(HdrBox, 1, forceHdr);
-            if (!Experimental && !forceHdr && HdrBox.SelectedIndex == 1) HdrBox.SelectedIndex = 0;
-            HdrBox.IsEnabled = !gif && !Experimental;
-            TwoPassBox.IsEnabled = !Experimental && HardwareBox.SelectedIndex == 0 && RateControlBox.SelectedIndex == 1 &&
+            if (!forceHdr && HdrBox.SelectedIndex == 1) HdrBox.SelectedIndex = 0;
+            HdrBox.IsEnabled = !gif;
+            TwoPassBox.IsEnabled = HardwareBox.SelectedIndex == 0 && RateControlBox.SelectedIndex == 1 &&
                 codec is VideoCodec.H264 or VideoCodec.H265;
             EncoderPresetBox.IsEnabled = !gif && codec != VideoCodec.Mpeg4 && HardwareBox.SelectedIndex is 0 or 1;
         }
@@ -146,20 +141,8 @@ public partial class WorkbenchView
         bool available = hardware && runtimeExists;
         SetModule(NrModule, hardware);
         EnableNrBox.IsEnabled = available;
-        NrModule.IsVisible = !Experimental;
-        ExperimentalPanel.IsVisible = Experimental;
-        ExperimentalDecoder.IsVisible = Experimental;
-        DecodeModeBox.IsVisible = !Experimental;
-        SetModule(SuperResolutionModule, !Experimental && caps.Vsr);
-        SetModule(InterpolationModule, !Experimental && caps.CanInterpolate);
-        if (Experimental)
-        {
-            ExperimentalDirectory.Text = ExperimentalNr.DirectoryFor(SelectedNrBackend);
-            ExperimentalStatus.Text = ExperimentalNr.InstallationError(SelectedNrBackend, includeDirectory: false)
-                ?? (ExperimentalNr.UsesBundledAssets(SelectedNrBackend)
-                    ? "已内置组件与模型。开始处理时验证显卡和驱动。"
-                    : "已找到外部组件与模型。开始处理时验证显卡和驱动。");
-        }
+        SetModule(SuperResolutionModule, caps.Vsr);
+        SetModule(InterpolationModule, caps.CanInterpolate);
         AddButton.Content = CanAddImages ? "添加视频/图片" : "添加视频";
         QueueEmptyHint.Text = CanAddImages ? "将视频或图片拖到这里，或点击「添加视频/图片」"
             : "将视频拖到这里，或点击「添加视频」";

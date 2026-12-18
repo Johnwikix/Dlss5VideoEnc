@@ -1,5 +1,15 @@
 # 变更记录
 
+## 2026-12-18
+
+隐藏工作台、CLI 与 `--autorun` 的 AMD/Intel 实验性 NR 接口，并停止随发布包携带 `runtime\experimental-nr\` 工作进程与模型，仅保留 NVIDIA DLSS NR 入口与现有 CPU / QSV / AMF 视频编码能力。
+
+- 工作台「DLSS NR」移除 `NR 后端` 下拉与实验面板，编码与解码控件恢复仅按 NVIDIA NR 与硬件能力控制；`AppSettings.UpgradeNrPresetDefault` 在加载旧配置时将保存的 AMD/Intel `NrBackend` 重置回 NVIDIA。
+- CLI 与 `--autorun` 移除 `--nr-backend` 参数及实验后端校验分支，保留原有 `--cpu 1`、Intel QSV / AMD AMF 硬件视频编码及 NVIDIA DLSS NR 参数。
+- `tools/package.ps1` 与 `tools/package-msix.ps1` 移除 `-SkipExperimentalNr` 及 `runtime\experimental-nr\` 校验和复制，并在复用输出目录时清理残留目录；MSIX `-SkipStage` 若检测到旧负载包含 `runtime\experimental-nr` 直接拦截报错。
+- 同步更新 `README.md`、`README.en.md` 与 `tests/Dlss5Demo.Tests`（验证旧配置回退 NVIDIA 与 `--nr-backend` 已隐藏）。
+- 验证通过：`tools/package.ps1` 与 `tools/package-msix.ps1` 保持 UTF-8 with BOM 且 PowerShell 5.1 解析 0 错误；`Dlss5VideoEnc.sln` Release 构建 0 错误；36 项基础回归全部通过；CLI 无参帮助不含 `--nr-backend` 且传入 `--nr-backend intel` 报未知参数；WinPS 5.1 下 `tools/package.ps1` 生成的 Release 负载包含 NVIDIA 宿主/运行库、B 权重、RIFE 与 FFmpeg，且不包含 `runtime\experimental-nr`。
+
 ## 2026-12-17
 
 全内置自签名 MSIX 现已直接包含 NVIDIA、AMD 与 Intel 三家工作进程及全部模型，并配置 Git LFS 跟踪 `runtime/` 运行库与模型以便跨机器克隆使用。

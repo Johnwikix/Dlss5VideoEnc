@@ -41,17 +41,18 @@ internal static class ExperimentalNrTests
         var context = AppSettingsContext.Default.AppSettings;
         var settings = JsonSerializer.Deserialize("{}", context)!;
         if (settings.NrBackend != NrBackend.Nvidia) throw new Exception("Old NR settings changed");
-        foreach (var backend in new[] { NrBackend.Intel, NrBackend.Amd })
+        foreach (var raw in new[] { "{\"NrBackend\": 1}", "{\"NrBackend\": 2}" })
         {
-            settings.NrBackend = backend;
-            if (JsonSerializer.Deserialize(JsonSerializer.Serialize(settings, context), context)!.NrBackend != backend)
-                throw new Exception("Experimental NR selection lost");
-            var args = new TranscodeArguments();
-            args.TryApply("--nr-backend", backend.ToString().ToLowerInvariant());
-            var (video, enabled, _) = args.Resolve("result.mp4", null, VideoDecodeMode.Auto, "auto", false);
-            if (!enabled || video.HardwareBackend != HardwareBackend.Software) throw new Exception("Unexpected NR defaults");
-            try { args.Resolve("result.mp4", false, VideoDecodeMode.Auto, "auto", false); throw new Exception("Accepted --nr 0"); }
-            catch (ArgumentException) { }
+            var legacy = JsonSerializer.Deserialize(raw, context)!;
+            legacy.UpgradeNrPresetDefault();
+            if (legacy.NrBackend != NrBackend.Nvidia)
+                throw new Exception("Legacy experimental NR selection was not reset to NVIDIA");
+        }
+        var args = new TranscodeArguments();
+        foreach (var value in new[] { "nvidia", "amd", "intel" })
+        {
+            if (args.TryApply("--nr-backend", value))
+                throw new Exception($"Hidden --nr-backend flag accepted {value}");
         }
     }
 

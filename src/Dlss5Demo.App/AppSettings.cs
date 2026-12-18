@@ -86,6 +86,8 @@ public sealed class AppSettings
 
     internal void UpgradeNrPresetDefault()
     {
+        // Experimental AMD/Intel backends are hidden; reset legacy selections back to NVIDIA.
+        NrBackend = Core.NrBackend.Nvidia;
         // Earlier builds saved Auto even when the user never chose a model.
         // Migrate it once; later explicit Auto/B selections remain persistent.
         if (DlssNrPreset is < 0 or > 2 ||

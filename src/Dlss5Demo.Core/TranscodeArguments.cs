@@ -10,7 +10,6 @@ public sealed class TranscodeArguments
     private VideoContainer? _container;
     private bool _cpu;
     public bool TwoPass { get; set; }
-    public NrBackend NrBackend { get; private set; }
 
     public bool TryApply(string key, string? value)
     {
@@ -25,7 +24,6 @@ public sealed class TranscodeArguments
 
         switch (key)
         {
-            case "--nr-backend": NrBackend = Choice<NrBackend>(); break;
             case "--cpu": _cpu = Number(0, 1) == 1; break;
             case "--encoder": _encoder = Arg(); break;
             case "--container": _container = Choice<VideoContainer>(); break;
@@ -71,13 +69,10 @@ public sealed class TranscodeArguments
     {
         if (_cpu && (nr == true || decoder == VideoDecodeMode.Nvdec || enhanced || hdr == "force"))
             throw new ArgumentException("--cpu 1 与 RTX 增强、强制 NVDEC 或强制 HDR 不兼容。");
-        bool experimental = NrBackend != NrBackend.Nvidia;
-        if (experimental && (_cpu || nr == false || decoder == VideoDecodeMode.Nvdec || enhanced || hdr == "force" || TwoPass))
-            throw new ArgumentException("实验性 NR 不能与 --cpu 1、--nr 0、NVDEC、超分、补帧、强制 HDR 或两遍编码同时使用。");
         // Explicit NR bypass must not load the optional host even to enumerate adapters.
-        bool rtx = !experimental && !_cpu && nr != false && DetectRtx();
+        bool rtx = !_cpu && nr != false && DetectRtx();
         bool preferNvenc = rtx || (!_cpu && nr == false && File.Exists(DemoPaths.HostDllPath));
-        bool useNr = experimental || (nr ?? (rtx && File.Exists(DemoPaths.RuntimeDllPath)));
+        bool useNr = nr ?? (rtx && File.Exists(DemoPaths.RuntimeDllPath));
         var extension = Path.GetExtension(output)?.TrimStart('.');
         var inferred = Enum.TryParse<VideoContainer>(extension, true, out var container) && Enum.IsDefined(container)
             ? container : (VideoContainer?)null;

@@ -38,7 +38,6 @@ static async Task<int> RunAsync(string[] args)
     var hdrMode = "auto";
     var imageFormat = "png";
     string? nrRuntime = null;
-    string? nvidiaOption = null;
     string? outputOverride = null;
     string? outputDir = null;
 
@@ -48,8 +47,6 @@ static async Task<int> RunAsync(string[] args)
         if (!key.StartsWith("--", StringComparison.Ordinal)) continue;
         if (index + 1 == args.Length || args[index + 1].StartsWith("--", StringComparison.Ordinal))
             throw new ArgumentException($"{key} 缺少参数。");
-        if (args[index].ToLowerInvariant() is "--temporal" or "--gpu-temporal" or "--continuous-history" or
-            "--motion-guidance" or "--fine-motion" or "--nr-queue" or "--nr-runtime") nvidiaOption = args[index];
         if (videoArgs.TryApply(key, args[index + 1]))
         {
             index++;
@@ -57,7 +54,6 @@ static async Task<int> RunAsync(string[] args)
         }
         if (NrArguments.TryApply(key, args[index + 1], ref options))
         {
-            nvidiaOption = args[index];
             index++;
             continue;
         }
@@ -103,7 +99,6 @@ static async Task<int> RunAsync(string[] args)
     if (inputs.Count == 0)
     {
         Console.WriteLine("用法: Dlss5TestCli <输入文件|目录>... [--output 输出(单输入)] [--output-dir 输出目录] [flags]");
-        Console.WriteLine("NR 后端: --nr-backend nvidia|amd|intel（AMD RDNA4 / Intel Arc 140V / B570 / B580 实验性，SDR 单遍）");
         Console.WriteLine("纯 CPU: --cpu 1 --encoder libx264 --quality 19 --preset p5 --container mkv --fit 1920x1080 --fps 30");
         Console.WriteLine("编码约束: --profile auto|baseline|main|high|main10 --level 4.1 --tier auto|main|high --gop 120 --bframes 3");
         Console.WriteLine("码率: --bitrate 4000 --two-pass 1 · 音轨: --audio-track default|all|序号 --audio copy|aac|mp3|opus|vorbis|flac|ac3|none --audio-bitrate 192 --gain 0 --subtitles 1");
@@ -121,22 +116,15 @@ static async Task<int> RunAsync(string[] args)
     Console.WriteLine($"输入: {inputs.Count} 个文件（批量模式，顺序处理）");
     if (outputOverride != null && (inputs.Count != 1 || outputDir != null))
         throw new ArgumentException("--output 仅用于单个输入，不能与 --output-dir 同用。");
-    if (videoArgs.NrBackend != NrBackend.Nvidia && nvidiaOption != null)
-        throw new ArgumentException($"{nvidiaOption} 仅适用于 NVIDIA NR。");
     var (profile, enableNr, decoder) = videoArgs.Resolve(outputOverride, requestedNr, decodeMode, hdrMode, enableInterpolation || superResolutionScale > 1);
     var encoder = VideoCodecNames.Encoder(profile);
     Console.WriteLine($"编码器: {encoder} · 解码: {decoder} · NR: {enableNr}");
-    var runtimeDllPath = enableNr && videoArgs.NrBackend == NrBackend.Nvidia ? NrRuntimeCatalog.ResolveArgument(nrRuntime) : "";
-    if (videoArgs.NrBackend != NrBackend.Nvidia)
-        Console.WriteLine($"实验性 NR: {videoArgs.NrBackend} · {ExperimentalNr.DirectoryFor(videoArgs.NrBackend)}");
-    else
-    {
-        Console.WriteLine($"宿主: {DemoPaths.HostDllPath}");
-        Console.WriteLine($"运行库: {runtimeDllPath}");
-        Console.WriteLine($"运行库配置: {DemoPaths.RuntimeProfile ?? "default"}");
-    }
+    var runtimeDllPath = enableNr ? NrRuntimeCatalog.ResolveArgument(nrRuntime) : "";
+    Console.WriteLine($"宿主: {DemoPaths.HostDllPath}");
+    Console.WriteLine($"运行库: {runtimeDllPath}");
+    Console.WriteLine($"运行库配置: {DemoPaths.RuntimeProfile ?? "default"}");
 
-    if (enableNr && videoArgs.NrBackend == NrBackend.Nvidia)
+    if (enableNr)
     {
         var adapters = DlssNrHost.EnumerateAdapters(DemoPaths.HostDllPath);
         foreach (var adapter in adapters)
@@ -162,7 +150,7 @@ static async Task<int> RunAsync(string[] args)
         RuntimeDllPath = runtimeDllPath,
         LogPath = DemoPaths.LogPath,
         Dlss = options,
-        EnableNr = enableNr, NrBackend = videoArgs.NrBackend,
+        EnableNr = enableNr,
         DecodeMode = decoder,
         DecodeDeviceIndex = decodeDevice,
         EnableInterpolation = enableInterpolation,
