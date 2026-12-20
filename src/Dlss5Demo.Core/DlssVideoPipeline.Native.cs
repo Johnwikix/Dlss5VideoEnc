@@ -245,6 +245,13 @@ public static unsafe partial class DlssVideoPipeline
             if (!string.IsNullOrWhiteSpace(outputVideo.ColorRange))
                 encoder->color_range = ColorRangeFromName(outputVideo.ColorRange);
         }
+        else if (video.IsHdr)
+        {
+            encoder->color_primaries = AVColorPrimaries.AVCOL_PRI_BT709;
+            encoder->color_trc = AVColorTransferCharacteristic.AVCOL_TRC_BT709;
+            encoder->colorspace = AVColorSpace.AVCOL_SPC_BT709;
+            encoder->color_range = AVColorRange.AVCOL_RANGE_MPEG;
+        }
 
         if (profile.HasEncoderConstraints)
         {
@@ -418,7 +425,7 @@ public static unsafe partial class DlssVideoPipeline
                     if (options.Video.Container != VideoContainer.Gif && ((rawWidth | rawHeight) % 2 != 0 || options.Video.CropEnabled))
                         filters += ",pad=ceil(iw/2)*2:ceil(ih/2)*2";
                     if (video.IsHdr && !hdr)
-                        filters = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=2,zscale=t=bt709:m=bt709:r=tv," + filters;
+                        filters = HdrToSdrFilter(video) + "," + filters;
                 }
                 _graph = ffmpeg.avfilter_graph_alloc();
                 if (_graph == null) throw new OutOfMemoryException();
@@ -729,6 +736,14 @@ public static unsafe partial class DlssVideoPipeline
                 outStream->codecpar->color_space = ColorSpaceFromName(string.IsNullOrWhiteSpace(outputVideo.ColorSpace) ? "bt2020nc" : outputVideo.ColorSpace);
                 if (!string.IsNullOrWhiteSpace(outputVideo.ColorRange))
                     outStream->codecpar->color_range = ColorRangeFromName(outputVideo.ColorRange);
+            }
+            else if (video.IsHdr)
+            {
+                // HDR→SDR：GPU 编码封装（VSR/RIFE 中间文件）不会沿用源标签，统一写 BT.709。
+                outStream->codecpar->color_primaries = AVColorPrimaries.AVCOL_PRI_BT709;
+                outStream->codecpar->color_trc = AVColorTransferCharacteristic.AVCOL_TRC_BT709;
+                outStream->codecpar->color_space = AVColorSpace.AVCOL_SPC_BT709;
+                outStream->codecpar->color_range = AVColorRange.AVCOL_RANGE_MPEG;
             }
             AttachHdrMetadata(outStream, options, video, mappedHdr);
             outStream->avg_frame_rate = encodedStream->avg_frame_rate;

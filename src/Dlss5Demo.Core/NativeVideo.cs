@@ -15,11 +15,35 @@ internal static unsafe class NativeVideo
         ffmpeg.RootPath = File.Exists(Path.Combine(DemoPaths.RuntimeDir, "avutil-61.dll")) ? DemoPaths.RuntimeDir : AppContext.BaseDirectory;
         return handles;
     });
+    private static readonly av_log_set_callback_callback LogCallback = Log;
+
+    private static unsafe void Log(void* context, int level, string format, byte* arguments)
+    {
+        // 自定义回调不会自动应用 av_log_set_level，必须先过滤级别，
+        // 避免 FFmpeg 的 debug/verbose 日志（每片数千行）拖慢转码并刷爆日志文件。
+        if (level > ffmpeg.av_log_get_level()) return;
+        try
+        {
+            byte* line = stackalloc byte[1024];
+            var prefix = 1;
+            ffmpeg.av_log_format_line(context, level, format, arguments, line, 1024, &prefix);
+            var message = Marshal.PtrToStringUTF8((nint)line)?.Trim();
+            if (!string.IsNullOrEmpty(message)) PipelineLog.Info("[ffmpeg] " + message);
+        }
+        catch
+        {
+            // FFmpeg 日志不得反向影响解码/滤镜线程（GUI 进程没有有效 stderr）。
+        }
+    }
+
     internal static void Initialize()
     {
         _ = Libraries.Value;
         _ = ffmpeg.av_version_info();
         // 与旧 ffmpeg.exe 子进程的 -loglevel error 对齐，避免 libavfilter 的 info 级日志泄漏到控制台。
+        // 必须接管日志输出：GUI（WinExe）进程的 stderr 不可用，默认回调写 stderr 会在
+        // FFmpeg 报告错误时触发 UCRT 无效参数终止整个进程。
+        ffmpeg.av_log_set_callback(LogCallback);
         ffmpeg.av_log_set_level(ffmpeg.AV_LOG_ERROR);
     }
     internal static void Check(int result, string action)

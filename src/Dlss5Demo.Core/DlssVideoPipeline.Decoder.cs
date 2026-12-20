@@ -312,6 +312,12 @@ public static unsafe partial class DlssVideoPipeline
                 chain = $"zscale=matrixin={matrix}:matrix={matrix}:transferin={transfer}:transfer={transfer}" +
                         $":primariesin={primaries}:primaries={primaries}:rangein={range}:range=full,format=gbrp16le,format=rgba64le";
             }
+            else if (_video.IsHdr)
+            {
+                // 输出 SDR 时在此完成 HDR→BT.709 色调映射，直接产出 full-range RGBA，
+                // 避免先压到 limited 8-bit yuv420p 再转回 RGBA 造成色度与动态范围损失。
+                chain = HdrToSdrFilter(_video, rgba: true);
+            }
             else if (_nvdec)
             {
                 // 与旧 exe 管线一致：先恢复软件解码的像素布局再做 RGB 转换，

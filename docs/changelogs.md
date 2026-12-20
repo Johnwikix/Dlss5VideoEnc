@@ -1,5 +1,15 @@
 # 变更记录
 
+## 2026-12-20
+
+本次修复 HDR 源转为 SDR 时高光与高饱和色彩发灰、关闭 DLSS NR 直转时因预览缩放与 FFmpeg 全量日志导致的严重降速，以及关闭 NR 直转 HDR→SDR 时 FFmpeg 报错导致 GUI 闪退的问题。
+
+- HDR→SDR 统一使用显式色彩参数的滤镜链：按源矩阵 / 传递函数 / 原色 / 范围（PQ 或 HLG、BT.2020、limited / full，并将 FFmpeg 探测返回的 `unknown` / `unspecified` 视为缺失并回退默认值）以 BT.2408 基准 `npl=203` 线性化，经 `tonemap=mobius:desat=0` 映射到 BT.709，避免 `tonemap=hable:desat=2` 把高光与高饱和颜色拉成灰白，并改善中间调亮度。NR 关闭时输出 limited `yuv420p`，NR 开启时直接输出 full-range `rgba`，不再经过 `yuv420p → rgba` 的有损往返。
+- HDR 源输出 SDR 时显式写入 BT.709 / limited 色彩标记，覆盖 RawVideoEncoder 与 VSR / RIFE GPU 封装回写路径。
+- 接管 FFmpeg 日志回调并转交 `PipelineLog`，并在回调入口按 `av_log_get_level()` 过滤级别：既避免 WinExe 进程没有有效 stderr 时写 stderr 触发 UCRT 无效参数终止进程，也消除自定义回调每片输出数千行 debug/verbose 日志的开销（错误日志仍正常记录）。
+- 优化无 NR 直转路径的 `PreviewScaler`，为 `SwsContext` 启用 `SWS_POINT` 与多线程（`threads=0`），修复默认单线程高质量缩放导致关闭 NR 反而慢于开启 NR 的问题。
+- 验证：37 项基础回归通过；`Dlss5Demo.App` 与 `Dlss5Demo.Cli` Release 构建 0 警告 0 错误。在 RTX 5070 Ti（1920×1080 10-bit PQ HDR10 HEVC、120 帧、`hevc_nvenc`、预览开启）上，关闭 NR 直转 HDR→SDR 从 21.4 fps（5.6s）提升到 85.6 fps（1.4s，4.0×），快于开启 NR 的 65.9 fps（1.8s）；保留 HDR 直转从 15.7 fps（7.7s）提升到 144.6 fps（0.8s，9.2×）；FFmpeg 刷屏日志从 6,357 行降为 0 行；`broken.mp4` 仍正常记录 `moov atom not found` 错误且不崩溃。HDR→SDR 输出均标为 BT.709 `tv` `yuv420p`，亮度均值从过曝发白的 232.6 恢复为 129.5、平均饱和度从 6.5 恢复为 97.4（NVDEC）/ 103.0（CPU 解码）。PQ / HLG 合成片及 2× VSR 转 SDR 均通过。
+
 ## 2026-12-17
 
 全内置自签名 MSIX 现已直接包含 NVIDIA、AMD 与 Intel 三家工作进程及全部模型，并配置 Git LFS 跟踪 `runtime/` 运行库与模型以便跨机器克隆使用。

@@ -101,7 +101,7 @@ dotnet run --project src/Dlss5Demo.Cli -c Release -- D:\Input --output-dir D:\Ou
 .\Dlss5VideoEnc.exe --autorun in.mkv out.mp4 --cpu 1 --encoder libx264 --audio-track 2 --audio aac --gain -3
 ```
 
-- 关闭 NR、超分、补帧和驱动 HDR 映射后，解码帧直接经过滤镜和编码器。跟随源帧率时，MP4/MKV/MOV 下的 AVC、HEVC 等保留可变帧间隔、像素宽高比和容器支持的旋转标记。奇数宽高补到偶数。HEVC、AV1、VP9 支持保留 10 位 HDR，直转为 H.264、MPEG-4、GIF 或指定 `--hdr sdr` 时将 HDR 映射为 BT.709 SDR。MP4/MOV 写文件尾时把索引移到文件开头。
+- 关闭 NR、超分、补帧和驱动 HDR 映射后，解码帧直接经过滤镜和编码器。跟随源帧率时，MP4/MKV/MOV 下的 AVC、HEVC 等保留可变帧间隔、像素宽高比和容器支持的旋转标记。奇数宽高补到偶数。HEVC、AV1、VP9 支持保留 10 位 HDR，直转为 H.264、MPEG-4、GIF 或指定 `--hdr sdr` 时按源矩阵 / 传递函数 / 原色 / 范围显式做 PQ / HLG → 线性（`npl=203`）→ `mobius:desat=0` 色调映射并写为 BT.709 limited SDR（NR 开启时直接产出 full-range RGBA 供后续处理）。MP4/MOV 写文件尾时把索引移到文件开头。
 - `--container mp4|mkv|mov|avi|gif` 默认随输出扩展名，无指定时为 MP4。CLI 默认在源目录生成 `文件名_dlss5` 并避开已有名称。`--preset p1|p3|p5|p7` 从快到慢，`--quality 0..51` 为质量模式，`--bitrate` 改用目标码率（kbps）。`libx264` 和 `libx265` 两遍直转会重读输入，只写临时统计文件。CLI 使用 `--two-pass 1`，桌面程序沿用无参数的 `--two-pass`。
 - 工作台「音频与字幕」对应 `--audio-track default|all|序号`（从 1 开始），`--audio copy|aac|mp3|opus|vorbis|flac|ac3|none`，`--audio-bitrate 32..512`（kbps），重编码增益 `--gain -30..30`（dB）和 `--subtitles 1`。默认复制一条首选音轨，关闭字幕。多条音轨共用编码参数，保留语言、标题和时差。字幕只复制，建议用 MKV。GIF 不含音轨和字幕。
 - 指定的音轨不存在、复制格式不兼容、强制硬件编码或强制 NVDEC 不可用时，该项报错并清理未完成文件。CLI 继续下一项，全部成功返回 0，失败返回 1，Ctrl+C 返回 130。取消后已封装的片段会单独保留。

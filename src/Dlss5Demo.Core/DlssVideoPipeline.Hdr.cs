@@ -27,6 +27,35 @@ public static partial class DlssVideoPipeline
             throw new NotSupportedException("驱动 RTX Video HDR 需要 HEVC、AV1 或 VP9 10-bit 编码，不能输出 H.264/GIF。");
     }
 
+    private static string NormalizeColorTag(string value, string fallback)
+        => string.IsNullOrWhiteSpace(value)
+           || value.Equals("unknown", StringComparison.OrdinalIgnoreCase)
+           || value.Equals("unspecified", StringComparison.OrdinalIgnoreCase)
+            ? fallback : value;
+
+    /// <summary>
+    /// HDR (PQ/HLG) 源到 SDR BT.709 8-bit 的色调映射滤镜链。
+    /// 显式给出输入色彩属性，不依赖 buffer 源或帧标签，避免 zscale 因未知色彩空间拒绝转换。
+    /// 使用 BT.2408 漫反射白基准（npl=203）与 mobius:desat=0：禁用 FFmpeg tonemap 过激的
+    /// 高光去饱和（desat=2 会把亮部与高饱和色拉成灰白），同时保留中间调亮度与高光滚降。
+    /// </summary>
+    internal static string HdrToSdrFilter(VideoInfo video, bool rgba = false)
+    {
+        var transfer = NormalizeColorTag(video.ColorTransfer, "smpte2084");
+        var primaries = NormalizeColorTag(video.ColorPrimaries, "bt2020");
+        var matrix = NormalizeColorTag(video.ColorSpace, "bt2020nc");
+        var range = video.ColorRange is "pc" or "jpeg" or "full" ? "full" : "limited";
+        var output = rgba
+            ? "zscale=matrix=gbr:transfer=bt709:primaries=bt709:range=full,format=rgba"
+            : "zscale=matrix=bt709:transfer=bt709:primaries=bt709:range=tv,format=yuv420p";
+        return $"zscale=matrixin={matrix}:transferin={transfer}:primariesin={primaries}:rangein={range}" +
+               $":matrix={matrix}:transfer=linear:primaries={primaries}:range=full:npl=203," +
+               "format=gbrpf32le," +
+               "zscale=matrix=bt709:transfer=linear:primaries=bt709:range=full," +
+               "tonemap=mobius:desat=0," +
+               output;
+    }
+
     private static VideoInfo DriverHdrOutputVideo(VideoInfo source) => source with
     {
         PixelFormat = "x2bgr10le", ColorPrimaries = "bt2020", ColorTransfer = "smpte2084",

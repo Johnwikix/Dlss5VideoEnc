@@ -109,6 +109,10 @@ public static unsafe partial class DlssVideoPipeline
                 _context = ffmpeg.sws_alloc_context();
                 _preview = ffmpeg.av_frame_alloc();
                 if (_context == null || _preview == null) throw new OutOfMemoryException();
+                // 预览只需要快速下采样（与 TranscodePreviewBuffer 的最近邻策略一致），
+                // 默认单线程高质量缩放会让无 NR 直转路径在预览开启时慢 3~4 倍。
+                _context->flags = (uint)SwsFlags.SWS_POINT;
+                _context->threads = 0;
                 _preview->format = (int)AVPixelFormat.AV_PIX_FMT_RGBA;
                 _preview->width = width;
                 _preview->height = height;

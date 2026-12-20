@@ -44,6 +44,7 @@ var tests = new (string Name, Action Run)[]
     ("Scene cut resets history before NR", SceneCut),
     ("Temporal duration follows source FPS", SourceFrameRate),
     ("HDR retains signed correction and alpha", HdrCorrection),
+    ("HDR to SDR tone map pins source color tags and targets BT.709", HdrToneMapChain),
     ("Nonfinite HDR history cannot contaminate valid pixels", NonfiniteHdr),
     ("Parallel row path matches sequential behavior", ParallelRows),
     ("Translated correction follows matching input motion", MotionCorrection),
@@ -455,6 +456,32 @@ static void GrayRounding()
 {
     for (var sum = 0; sum <= 255 * 256; sum++)
         Check(NvidiaOpticalFlow.ToGray(sum) == (byte)MathF.Round(sum / 256f), $"Luma rounding changed for weighted sum {sum}.");
+}
+
+static void HdrToneMapChain()
+{
+    var pq = new VideoInfo
+    {
+        Width = 3840, Height = 2160, FrameRate = "60/1", Codec = "hevc", PixelFormat = "yuv420p10le",
+        ColorPrimaries = "bt2020", ColorTransfer = "smpte2084", ColorSpace = "bt2020nc", ColorRange = "tv",
+    };
+    var chain = DlssVideoPipeline.HdrToSdrFilter(pq);
+    Check(chain.Contains("matrixin=bt2020nc:transferin=smpte2084:primariesin=bt2020:rangein=limited") &&
+        chain.Contains("npl=203"),
+        "HDR to SDR filter did not pin the source color description and BT.2408 white: " + chain);
+    Check(chain.Contains("tonemap=mobius:desat=0") && chain.Contains("transfer=bt709:primaries=bt709:range=tv") &&
+        chain.EndsWith("format=yuv420p", StringComparison.Ordinal),
+        "HDR to SDR filter did not tone map without desaturation to limited BT.709 YUV: " + chain);
+    var rgbaChain = DlssVideoPipeline.HdrToSdrFilter(pq, rgba: true);
+    Check(rgbaChain.Contains("matrix=gbr:transfer=bt709:primaries=bt709:range=full") &&
+        rgbaChain.EndsWith("format=rgba", StringComparison.Ordinal),
+        "RGBA HDR to SDR filter should avoid the yuv420p roundtrip: " + rgbaChain);
+    var hlgFull = DlssVideoPipeline.HdrToSdrFilter(pq with
+    {
+        ColorTransfer = "arib-std-b67", ColorPrimaries = "unknown", ColorSpace = "unspecified", ColorRange = "pc",
+    });
+    Check(hlgFull.Contains("matrixin=bt2020nc:transferin=arib-std-b67:primariesin=bt2020:rangein=full"),
+        "HLG / unknown / full-range inputs were not mapped to explicit source parameters: " + hlgFull);
 }
 
 static unsafe void HdrPreviewSampling()
