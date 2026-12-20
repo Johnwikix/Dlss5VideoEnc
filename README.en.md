@@ -19,7 +19,7 @@
     <img src="https://img.shields.io/badge/.NET-10.0-purple" alt=".NET 10">
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2B%20x64-blue" alt="Platform">
     <img src="https://img.shields.io/badge/GPU-NVIDIA%20RTX-76B900" alt="NVIDIA RTX">
-    <img src="https://img.shields.io/badge/License-Third--party%20notices-blue" alt="License">
+    <img src="https://img.shields.io/badge/License-MITNC--1.0-red" alt="License">
   </div>
 
   <div>
@@ -393,7 +393,7 @@ Available MSBuild properties: `-p:SkipMsixPayloadStage=true`, `-p:MsixFfmpegDire
 
 ## 📄 License
 
-This repository **does not ship a project-level open-source license file**; confirm usage and redistribution terms with the repository owner. Third-party terms are in `runtime\LICENSE.txt` and `docs\licenses\` (FFmpeg, NVIDIA RTX Video SDK, NVIDIA Optical Flow Headers, RIFE, etc.). DLSS NR runtimes, RTX Video SDK components, FFmpeg binaries and RIFE / ONNX weights are not tracked in Git and must be obtained separately under their own licenses; the packaging scripts ship the corresponding license files with each release.
+The project's own code is licensed under **MITNC-1.0** (MIT + NO CLAUDE License); see [LICENSE](LICENSE). Third-party terms are in `runtime\LICENSE.txt` and `docs\licenses\` (FFmpeg, NVIDIA RTX Video SDK, NVIDIA Optical Flow Headers, RIFE, etc.). DLSS NR runtimes, RTX Video SDK components, FFmpeg binaries and RIFE / ONNX weights are not tracked in Git and must be obtained separately under their own licenses; the packaging scripts ship the corresponding license files with each release.
 
 ## 🗂️ Data Storage
 

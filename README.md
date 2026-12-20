@@ -19,7 +19,7 @@
     <img src="https://img.shields.io/badge/.NET-10.0-purple" alt=".NET 10">
     <img src="https://img.shields.io/badge/平台-Windows%2010%2B%20x64-blue" alt="Platform">
     <img src="https://img.shields.io/badge/GPU-NVIDIA%20RTX-76B900" alt="NVIDIA RTX">
-    <img src="https://img.shields.io/badge/许可证-第三方条款-blue" alt="License">
+    <img src="https://img.shields.io/badge/许可证-MITNC--1.0-red" alt="License">
   </div>
 
   <div>
@@ -406,7 +406,7 @@ VS 内打包：打开 `Dlss5VideoEnc.sln`，活动配置选 `Release|x64`（或 
 
 ## 📄 许可证
 
-本仓库**未附带项目级开源许可证文件**，使用与再分发前请与仓库所有者确认。第三方组件的许可条款以 `runtime\LICENSE.txt` 与 `docs\licenses\` 为准（FFmpeg、NVIDIA RTX Video SDK、NVIDIA Optical Flow Headers、RIFE 等）。DLSS NR 运行库、RTX Video SDK 组件、FFmpeg 二进制与 RIFE / ONNX 权重均不入库，需按上文步骤自行获取并遵守各自许可；发布脚本会把对应许可证文件随包携带。
+本项目自身代码采用 **MITNC-1.0**（MIT + NO CLAUDE License）授权，全文见 [LICENSE](LICENSE)。第三方组件的许可条款以 `runtime\LICENSE.txt` 与 `docs\licenses\` 为准（FFmpeg、NVIDIA RTX Video SDK、NVIDIA Optical Flow Headers、RIFE 等）。DLSS NR 运行库、RTX Video SDK 组件、FFmpeg 二进制与 RIFE / ONNX 权重均不入库，需按上文步骤自行获取并遵守各自许可；发布脚本会把对应许可证文件随包携带。
 
 ## 🗂️ 数据存储
 
