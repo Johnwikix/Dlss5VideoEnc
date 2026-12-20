@@ -262,8 +262,8 @@ public static unsafe partial class DlssVideoPipeline
                             PipelineLog.Info(_nvdec ? "NVDEC 已确认: 首帧经过 CUDA 硬件表面回读。" : "软件解码已确认: 已收到完整首帧。");
                         return true;
                     }
-                    EnsureGraph(source);
                     ApplyColorTags(source);
+                    EnsureGraph(source);
                     if (_frames == 0)
                         PipelineLog.Info(_nvdec ? "NVDEC 已确认: 首帧经过 CUDA 硬件表面回读。" : "软件解码已确认: 已收到完整首帧。");
                     NativeVideo.Check(ffmpeg.av_buffersrc_add_frame_flags(_src, source,
@@ -330,7 +330,8 @@ public static unsafe partial class DlssVideoPipeline
             _graph = ffmpeg.avfilter_graph_alloc();
             if (_graph == null) throw new OutOfMemoryException();
             _src = CreateBufferSource(_graph, frame->width, frame->height, (AVPixelFormat)frame->format,
-                new() { num = 1, den = 90000 }, rate);
+                new() { num = 1, den = 90000 }, rate,
+                colorspace: frame->colorspace, range: frame->color_range);
             _sink = CreateBufferSink(_graph);
             BindGraph(_graph, _src, _sink, chain);
             _graphReady = true;

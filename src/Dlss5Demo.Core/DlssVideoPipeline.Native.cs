@@ -109,15 +109,20 @@ public static unsafe partial class DlssVideoPipeline
             ? "nv12" : "yuv420p";
 
     private static AVFilterContext* CreateBufferSource(AVFilterGraph* graph, int width, int height,
-        AVPixelFormat format, AVRational timeBase, AVRational frameRate, AVRational sar = default)
+        AVPixelFormat format, AVRational timeBase, AVRational frameRate, AVRational sar = default,
+        AVColorSpace colorspace = AVColorSpace.AVCOL_SPC_UNSPECIFIED, AVColorRange range = AVColorRange.AVCOL_RANGE_UNSPECIFIED)
     {
         var filter = ffmpeg.avfilter_get_by_name("buffer");
         if (filter == null) throw new InvalidOperationException("avfilter 缺少 buffer 源。");
         var context = ffmpeg.avfilter_graph_alloc_filter(graph, filter, "in");
         if (context == null) throw new OutOfMemoryException();
+        // 显式传入 colorspace/range：否则 NVDEC 的 p010le/nv12 在自动插入 swscale 转为
+        // zscale 支持的平面格式时，会把 full range (pc) 误压成 limited (tv)，造成黑位抬高发灰。
         var args = $"video_size={Math.Max(width, 1)}x{Math.Max(height, 1)}:pix_fmt={(int)format}" +
                    $":time_base={timeBase.num}/{timeBase.den}:pixel_aspect={Math.Max(1, sar.num)}/{Math.Max(1, sar.den)}" +
                    $":frame_rate={frameRate.num}/{frameRate.den}";
+        if (colorspace != AVColorSpace.AVCOL_SPC_UNSPECIFIED) args += $":colorspace={(int)colorspace}";
+        if (range != AVColorRange.AVCOL_RANGE_UNSPECIFIED) args += $":range={(int)range}";
         if (ffmpeg.avfilter_init_str(context, args) < 0)
             throw new InvalidOperationException($"buffer 源初始化失败：{args}");
         return context;
@@ -431,7 +436,9 @@ public static unsafe partial class DlssVideoPipeline
                 if (_graph == null) throw new OutOfMemoryException();
                 _src = CreateBufferSource(_graph, rawWidth, rawHeight, _rawFormat,
                     native != null ? sourceTimeBase : new() { num = sourceRate.den, den = sourceRate.num }, sourceRate,
-                    native == null ? default : native->sample_aspect_ratio);
+                    native == null ? default : native->sample_aspect_ratio,
+                    native == null ? AVColorSpace.AVCOL_SPC_UNSPECIFIED : native->colorspace,
+                    native == null ? AVColorRange.AVCOL_RANGE_UNSPECIFIED : native->color_range);
                 _sink = CreateBufferSink(_graph);
                 BindGraph(_graph, _src, _sink, filters);
 
