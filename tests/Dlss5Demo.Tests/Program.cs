@@ -469,11 +469,12 @@ static void HdrToneMapChain()
     Check(chain.Contains("matrixin=bt2020nc:transferin=smpte2084:primariesin=bt2020:rangein=limited") &&
         chain.Contains("npl=203"),
         "HDR to SDR filter did not pin the source color description and BT.2408 white: " + chain);
-    Check(chain.Contains("tonemap=mobius:desat=0") && chain.Contains("transfer=bt709:primaries=bt709:range=tv") &&
+    Check(chain.Contains("tonemap=mobius:desat=0:param=0.6") &&
+        chain.Contains("transfer=iec61966-2-1:primaries=bt709:range=tv,setparams=color_trc=bt709") &&
         chain.EndsWith("format=yuv420p", StringComparison.Ordinal),
-        "HDR to SDR filter did not tone map without desaturation to limited BT.709 YUV: " + chain);
+        "HDR to SDR filter did not tone map with crisp contrast to limited BT.709 YUV: " + chain);
     var rgbaChain = DlssVideoPipeline.HdrToSdrFilter(pq, rgba: true);
-    Check(rgbaChain.Contains("matrix=gbr:transfer=bt709:primaries=bt709:range=full") &&
+    Check(rgbaChain.Contains("matrix=gbr:transfer=iec61966-2-1:primaries=bt709:range=full,setparams=color_trc=bt709") &&
         rgbaChain.EndsWith("format=rgba", StringComparison.Ordinal),
         "RGBA HDR to SDR filter should avoid the yuv420p roundtrip: " + rgbaChain);
     var hlgFull = DlssVideoPipeline.HdrToSdrFilter(pq with

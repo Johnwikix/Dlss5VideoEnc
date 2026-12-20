@@ -36,8 +36,9 @@ public static partial class DlssVideoPipeline
     /// <summary>
     /// HDR (PQ/HLG) 源到 SDR BT.709 8-bit 的色调映射滤镜链。
     /// 显式给出输入色彩属性，不依赖 buffer 源或帧标签，避免 zscale 因未知色彩空间拒绝转换。
-    /// 使用 BT.2408 漫反射白基准（npl=203）与 mobius:desat=0：禁用 FFmpeg tonemap 过激的
-    /// 高光去饱和（desat=2 会把亮部与高饱和色拉成灰白），同时保留中间调亮度与高光滚降。
+    /// 使用 BT.2408 漫反射白基准（npl=203）、mobius:desat=0:param=0.6（禁用 FFmpeg tonemap
+    /// 过激的高光去饱和并推后滚降拐点让高光更利落）与 sRGB 编码曲线（iec61966-2-1，比 BT.709
+    /// 相机 OETF 暗部更扎实），输出标记回 BT.709 以兼容 SDR 播放器。
     /// </summary>
     internal static string HdrToSdrFilter(VideoInfo video, bool rgba = false)
     {
@@ -46,13 +47,13 @@ public static partial class DlssVideoPipeline
         var matrix = NormalizeColorTag(video.ColorSpace, "bt2020nc");
         var range = video.ColorRange is "pc" or "jpeg" or "full" ? "full" : "limited";
         var output = rgba
-            ? "zscale=matrix=gbr:transfer=bt709:primaries=bt709:range=full,format=rgba"
-            : "zscale=matrix=bt709:transfer=bt709:primaries=bt709:range=tv,format=yuv420p";
+            ? "zscale=matrix=gbr:transfer=iec61966-2-1:primaries=bt709:range=full,setparams=color_trc=bt709,format=rgba"
+            : "zscale=matrix=bt709:transfer=iec61966-2-1:primaries=bt709:range=tv,setparams=color_trc=bt709,format=yuv420p";
         return $"zscale=matrixin={matrix}:transferin={transfer}:primariesin={primaries}:rangein={range}" +
                $":matrix={matrix}:transfer=linear:primaries={primaries}:range=full:npl=203," +
                "format=gbrpf32le," +
                "zscale=matrix=bt709:transfer=linear:primaries=bt709:range=full," +
-               "tonemap=mobius:desat=0," +
+               "tonemap=mobius:desat=0:param=0.6," +
                output;
     }
 
